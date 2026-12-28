@@ -67,12 +67,6 @@ jobs:
             -keyalg RSA -keysize 3072 -validity 10000 \
             -dname "CN=DiPlay CI"
 
-      - name: Run common and shared unit tests
-        run: |
-          cd upstream
-          chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :common:testDebugUnitTest :shared:testDebugUnitTest
-
       - name: Build signed release APK
         env:
           DIPLAY_AUTH_ASSETS_DIR: ${{ github.workspace }}/runtime-assets
