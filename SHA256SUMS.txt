@@ -1,0 +1,2 @@
+bf1dfeb259f16b3ec68c3540582ea129634005f6190c28b6bc35f412d616f5e5  DiPlay-0.2.23-geely.2-boyueL-arm64.apk
+e18580ad54d0beadf607d9071c6860006330cfe7da06914ceb254b2ff08836f8  DiPlay-0.2.23-geely.2-boyueL.patch
