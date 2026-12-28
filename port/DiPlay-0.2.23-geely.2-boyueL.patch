@@ -1,0 +1,3435 @@
+diff --git a/.gitignore b/.gitignore
+index 66daf0b..b140091 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -42,3 +42,6 @@ release-signing.properties
+ 
+ # Written by scripts/download_count.py when the site is deployed
+ site/assets/downloads.json
++
++# Runtime MFi authentication assets (not part of the source repository)
++runtime-assets/
+diff --git a/common/src/main/AndroidManifest.xml b/common/src/main/AndroidManifest.xml
+index c2013ad..7cebcf2 100644
+--- a/common/src/main/AndroidManifest.xml
++++ b/common/src/main/AndroidManifest.xml
+@@ -22,6 +22,11 @@
+     <!-- The centre card also follows whichever launcher is the default home. -->
+     <queries>
+         <package android:name="com.byd.carsettings" />
++        <!-- Geely/Lynk FX11 steering-wheel input service. -->
++        <package android:name="com.geely.inputservice" />
++        <package android:name="com.geely.service.oneosapi" />
++        <package android:name="com.autolink.carplay" />
++        <package android:name="com.autolink.carplay.app" />
+         <!-- Opt-in (#1450): Android's own Bluetooth player, asked to take audio focus back. -->
+         <package android:name="com.android.bluetooth" />
+         <intent>
+diff --git a/common/src/main/java/com/shilapi/xcertplay/AirPlayPersistence.kt b/common/src/main/java/com/shilapi/xcertplay/AirPlayPersistence.kt
+index 842d130..a6afe6e 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/AirPlayPersistence.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/AirPlayPersistence.kt
+@@ -20,6 +20,7 @@ import com.shilapi.xcertplay.orchestration.MfiTarget
+ import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
+ import com.shilapi.xcertplay.network.WifiP2pChannels
+ import com.shilapi.xcertplay.transport.LockdownPairRecord
++import com.shilapi.xcertplay.vehicle.GeelyFactoryCarPlay
+ import java.io.File
+ import java.security.MessageDigest
+ 
+@@ -257,7 +258,7 @@ object AirPlayPersistence {
+ 
+     fun loadAdvancedAudioChannelMapping(context: Context): Boolean =
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+-            .getBoolean(KEY_ADVANCED_AUDIO_CHANNEL_MAPPING, false)
++            .getBoolean(KEY_ADVANCED_AUDIO_CHANNEL_MAPPING, GeelyFactoryCarPlay.load(context) != null)
+ 
+     fun saveAdvancedAudioChannelMapping(context: Context, enabled: Boolean) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+@@ -284,7 +285,7 @@ object AirPlayPersistence {
+ 
+     fun loadAudioFocusEnabled(context: Context): Boolean =
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+-            .getBoolean(KEY_AUDIO_FOCUS_ENABLED, false)
++            .getBoolean(KEY_AUDIO_FOCUS_ENABLED, GeelyFactoryCarPlay.load(context) != null)
+ 
+     fun saveAudioFocusEnabled(context: Context, enabled: Boolean) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+@@ -313,10 +314,18 @@ object AirPlayPersistence {
+             .apply()
+     }
+ 
+-    /** Opt-out for head units that route physical volume buttons to DiPlay's focus owner. */
++    /**
++     * Opt-out for head units that route physical volume buttons to DiPlay's focus owner.
++     *
++     * On Geely factory CarPlay head units the sink's own focus request is the one the car's audio
++     * policy expects. The Geely fork before 0.2.23 disabled the separate media-key session focus
++     * there (one focus owner), and the 0.2.23 port lost that default. Re-enabling it makes wireless
++     * music pause as soon as it starts on these units (#1384): the car's own Bluetooth music link
++     * reacts to the extra focus request. Keep the old Geely default; an explicit saved value still wins.
++     */
+     fun loadDisableMediaKeyAudioFocus(context: Context): Boolean =
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+-            .getBoolean(KEY_DISABLE_MEDIA_KEY_AUDIO_FOCUS, false)
++            .getBoolean(KEY_DISABLE_MEDIA_KEY_AUDIO_FOCUS, GeelyFactoryCarPlay.load(context) != null)
+ 
+     fun saveDisableMediaKeyAudioFocus(context: Context, disabled: Boolean) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+@@ -454,14 +463,14 @@ object AirPlayPersistence {
+         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+         val stored = prefs.getString(KEY_WIRELESS_HOTSPOT_MODE, null)
+         val mode = WirelessHotspotMode.entries.firstOrNull { it.name == stored }
+-            ?: WirelessHotspotMode.MANUAL
+-        val supported = if (mode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT) WirelessHotspotMode.MANUAL else mode
++            ?: WirelessHotspotMode.AUTOMATIC
++        val supported = if (mode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT) WirelessHotspotMode.AUTOMATIC else mode
+         if (stored != supported.name) saveWirelessHotspotMode(context, supported)
+         return supported
+     }
+ 
+     fun saveWirelessHotspotMode(context: Context, mode: WirelessHotspotMode) {
+-        val supported = if (mode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT) WirelessHotspotMode.MANUAL else mode
++        val supported = if (mode == WirelessHotspotMode.LOCAL_ONLY_HOTSPOT) WirelessHotspotMode.AUTOMATIC else mode
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+             .putString(KEY_WIRELESS_HOTSPOT_MODE, supported.name)
+             .apply()
+@@ -689,7 +698,7 @@ object AirPlayPersistence {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+             .getString(KEY_MANUFACTURER, null)
+             ?.takeIf { it.isNotBlank() }
+-            ?: DEFAULT_MANUFACTURER
++            ?: GeelyFactoryCarPlay.load(context)?.manufacturer ?: DEFAULT_MANUFACTURER
+ 
+     fun saveManufacturer(context: Context, manufacturer: String) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+@@ -701,7 +710,7 @@ object AirPlayPersistence {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+             .getString(KEY_MODEL, null)
+             ?.takeIf { it.isNotBlank() }
+-            ?: DEFAULT_MODEL
++            ?: GeelyFactoryCarPlay.load(context)?.model ?: DEFAULT_MODEL
+ 
+     fun saveModel(context: Context, model: String) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+@@ -709,11 +718,15 @@ object AirPlayPersistence {
+             .apply()
+     }
+ 
+-    fun loadOemLabel(context: Context): String =
+-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+-            .getString(KEY_OEM_LABEL, DEFAULT_OEM_LABEL)
+-            // iOS hides the car icon without a label.
+-            .orEmpty().ifBlank { DEFAULT_OEM_LABEL }
++    fun loadOemLabel(context: Context): String {
++        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++            .getString(KEY_OEM_LABEL, null)
++        val factory = GeelyFactoryCarPlay.load(context)
++        // Older installs saved BYD automatically even on Geely; keep other custom labels.
++        if (factory != null && (stored.isNullOrBlank() || stored == DEFAULT_OEM_LABEL)) return factory.iconLabel
++        // iOS hides the car icon without a label.
++        return stored.orEmpty().ifBlank { DEFAULT_OEM_LABEL }
++    }
+ 
+     fun saveOemLabel(context: Context, oemLabel: String) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+diff --git a/common/src/main/java/com/shilapi/xcertplay/CarPlayHostActivity.kt b/common/src/main/java/com/shilapi/xcertplay/CarPlayHostActivity.kt
+index 3baa756..2a280a7 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/CarPlayHostActivity.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/CarPlayHostActivity.kt
+@@ -628,7 +628,7 @@ open class CarPlayHostActivity : ComponentActivity() {
+     private var remoteMfiServer = ""
+     private var remoteMfiToken = ""
+     private var wirelessPermissionsReady = false
+-    private var wirelessHotspotMode = WirelessHotspotMode.WIFI_P2P
++    private var wirelessHotspotMode = WirelessHotspotMode.AUTOMATIC
+     private var manualHotspotSsid = ""
+     private var existingWifiSsid = ""
+     private var existingWifiPassphrase = ""
+@@ -1781,6 +1781,18 @@ open class CarPlayHostActivity : ComponentActivity() {
+                         appendLog("Cluster map: Geely instrument ${size.x}x${size.y}; stream ${it.widthPixels}x${it.heightPixels}; safeArea=${it.safeArea}")
+                     }
+                 }
++                if (Fx11ClusterDisplay.supported() && Fx11ClusterDisplay.matches(display, size.x, size.y)) {
++                    // Boyue L / FX11: the cluster is 1920x532, not the CS11_A4's 1920x720.
++                    return Fx11ClusterDisplay.streamConfig(
++                        AirPlayPersistence.loadClusterContent(this),
++                        safeAreaRect = AirPlayPersistence.loadClusterSafeAreaRect(this),
++                        markerXPercent = AirPlayPersistence.loadClusterMarkerXPercent(this),
++                        markerYPercent = AirPlayPersistence.loadClusterMarkerYPercent(this),
++                    ).also {
++                        MapMirrors.streamAspect = it.widthPixels.toDouble() / it.heightPixels
++                        appendLog("Cluster map: FX11 instrument ${size.x}x${size.y}; stream ${it.widthPixels}x${it.heightPixels}; safeArea=${it.safeArea}")
++                    }
++                }
+                 if (DiLink4ClusterDisplay.matches(display.name, size.x, size.y)) {
+                     return DiLink4ClusterDisplay.streamConfig(
+                         AirPlayPersistence.loadClusterContent(this),
+@@ -4838,6 +4850,7 @@ open class CarPlayHostActivity : ComponentActivity() {
+             setPadding(0, dp(8), 0, 0)
+         }
+         val modes = buildList {
++            add(WirelessHotspotMode.AUTOMATIC to getString(R.string.automatic_connection))
+             add(WirelessHotspotMode.MANUAL to getString(R.string.settings_built_in_car_hotspot_recommended))
+             add(WirelessHotspotMode.WIFI_P2P to getString(R.string.wi_fi_p2p_5_ghz))
+             add(WirelessHotspotMode.EXISTING_WIFI to getString(R.string.existing_wifi_title))
+@@ -5078,6 +5091,7 @@ open class CarPlayHostActivity : ComponentActivity() {
+     }
+ 
+     private fun hotspotModeLabel(mode: WirelessHotspotMode): String = when (mode) {
++        WirelessHotspotMode.AUTOMATIC -> getString(R.string.automatic_connection)
+         WirelessHotspotMode.WIFI_P2P -> getString(R.string.wi_fi_p2p_5_ghz)
+         WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> getString(R.string.localonlyhotspot)
+         WirelessHotspotMode.MANUAL -> getString(R.string.manual_hotspot)
+@@ -5765,6 +5779,7 @@ open class CarPlayHostActivity : ComponentActivity() {
+             navigationPromptAudioFocus = AirPlayPersistence.loadNavigationPromptAudioFocus(this),
+             videoLifecycleGuardEnabled = AirPlayPersistence.loadVideoLifecycleGuard(this),
+             // Hide the waiting page only for the current output version, checked again once queued on the UI thread.
++            wirelessAudio = wirelessEnabled,
+             onScreenFirstFrame = { type, token ->
+                 runOnUiThread {
+                     if (controllerGeneration == restartGeneration && !shuttingDown.get() &&
+diff --git a/common/src/main/java/com/shilapi/xcertplay/CarPlayMediaKeys.kt b/common/src/main/java/com/shilapi/xcertplay/CarPlayMediaKeys.kt
+index 10f1c4b..0511477 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/CarPlayMediaKeys.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/CarPlayMediaKeys.kt
+@@ -85,6 +85,8 @@ internal object CarPlayMediaKeys {
+     private var artwork: Bitmap? = null
+     private val artworkCache = LinkedHashMap<Int, Bitmap?>()
+     private var placeholder: Bitmap? = null
++    /** The OneOS service used by the 2023 FX11 Geely head units, where the AIDL input service is absent. */
++    private var geelyOneOsInput: GeelySteeringWheelInputChannel? = null
+ 
+     /** [report] writes a line to the session's diagnostic report. */
+     @Synchronized
+@@ -99,7 +101,14 @@ internal object CarPlayMediaKeys {
+         // Read once per connection, as the session's audio setup reads it.
+         carBluetoothAudio = AirPlayPersistence.loadCarBluetoothAudio(context.applicationContext)
+         if (vehicleMute == null) vehicleMute = VehicleMediaMuteController(context, next)
+-        GeelyWheelKeys.start(context)
++        if (GeelySteeringWheelInputChannel.enabledByDefault()) {
++            if (geelyOneOsInput == null) {
++                geelyOneOsInput = GeelySteeringWheelInputChannel(context.applicationContext, ::onGeelyOneOsKey)
++                    .also { it.setEnabled(true) }
++            }
++        } else {
++            GeelyWheelKeys.start(context)
++        }
+         com.shilapi.xcertplay.media.AmbientMusicController.claimPlaybackOwner(next)
+         next.manualMediaControlListener = {
+             synchronized(this) { if (controller === next) vehicleMute?.manualControl() }
+@@ -125,6 +134,8 @@ internal object CarPlayMediaKeys {
+         expected.nowPlayingListener = null
+         expected.artworkListener = null
+         controller = null
++        geelyOneOsInput?.close()
++        geelyOneOsInput = null
+         GeelyWheelKeys.stop()
+         releaseLocked()
+     }
+@@ -557,6 +568,33 @@ internal object CarPlayMediaKeys {
+         return runCatching { active.requestSiri() }.getOrDefault(false)
+     }
+ 
++    /**
++     * OneOS steering-wheel events (2023 FX11). The OneOS listener is passive: the car's own key handling
++     * continues. Forward the media gestures and the voice key to the active CarPlay session, following the
++     * same press/release rules as the AIDL path. With car Bluetooth audio on, the head unit already drives
++     * the phone's music, so only the voice key is forwarded.
++     */
++    private fun onGeelyOneOsKey(event: GeelySteeringKeyEvent) {
++        mainHandler.post {
++            if (event.keyCode == GeelySteeringKeyCodes.VOICE_ASSIST) {
++                if (event.action in GeelySteeringKeyEvent.ACTION_UP..GeelySteeringKeyEvent.ACTION_DOUBLE) {
++                    Log.i(TAG, "OneOS Siri requested=${onExternalSiriKey()}")
++                }
++                return@post
++            }
++            if (carBluetoothAudio) return@post
++            val index = when (event.keyCode) {
++                GeelySteeringKeyCodes.MEDIA_PLAY_PAUSE -> CarPlayMediaButton.PLAY_PAUSE
++                GeelySteeringKeyCodes.MEDIA_NEXT, GeelySteeringKeyCodes.SEEK_NEXT -> CarPlayMediaButton.NEXT
++                GeelySteeringKeyCodes.MEDIA_PREVIOUS, GeelySteeringKeyCodes.SEEK_PREVIOUS -> CarPlayMediaButton.PREVIOUS
++                else -> return@post
++            }
++            if (event.action == GeelySteeringKeyEvent.ACTION_DOWN || event.action == GeelySteeringKeyEvent.ACTION_SINGLE) {
++                send(index, "geely-oneos")
++            }
++        }
++    }
++
+     private val callback = CarPlayMediaCallback(
+         experimentalDiLink3Keys = { appContext?.let(BydOutputSettings::carPlayCallControls) == true },
+         longPressSeek = { appContext?.let(AirPlayPersistence::loadWheelLongPressSeek) == true },
+diff --git a/common/src/main/java/com/shilapi/xcertplay/ClusterMapPresentation.kt b/common/src/main/java/com/shilapi/xcertplay/ClusterMapPresentation.kt
+index 11c026b..9bf60d9 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/ClusterMapPresentation.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/ClusterMapPresentation.kt
+@@ -58,10 +58,17 @@ internal class ClusterMapPresentation(
+     var mapVisible = true
+         private set
+ 
++    /** FX11 uses ECARX/VHAL; CS11_A4 uses the DIM binder. The switch is chosen per display. */
++    private val fx11Cluster: Boolean = runCatching {
++        val size = sizeOf(display)
++        Fx11ClusterDisplay.supported() && Fx11ClusterDisplay.matches(display, size.x, size.y)
++    }.getOrDefault(false)
++
+     private val projectionHandler = Handler(Looper.getMainLooper())
+     private val projectionWatchdog = ClusterProjectionWatchdog()
+     private val projectionTick = object : Runnable {
+         override fun run() {
++            if (fx11Cluster) return
+             if (projectionWatchdog.onStatus(GeelyClusterProjection.status())) {
+                 Log.i(TAG, "cluster projection was taken away; asking for it again")
+                 if (GeelyClusterProjection.set(true, context)) projectionWatchdog.assertedProjection()
+@@ -193,7 +200,13 @@ internal class ClusterMapPresentation(
+ 
+     override fun onStart() {
+         super.onStart()
+-        // On the Geely head unit the cluster keeps its factory layer over Android's display 2
++        if (fx11Cluster) {
++            // FX11: switch the instrument source to Android in the background. There is no
++            // per-session DIM switch to poll, and the ECARX connection can take seconds.
++            Fx11ClusterProjection.enableAsync(context)
++            return
++        }
++        // On the Geely CS11_A4 head unit the cluster keeps its factory layer over Android's display
+         // until the DIM service is asked to project; the stock map does the same.
+         if (!GeelyClusterDisplay.supported()) return
+         projectionWatchdog.reset()
+@@ -206,6 +219,12 @@ internal class ClusterMapPresentation(
+     }
+ 
+     override fun onStop() {
++        if (fx11Cluster) {
++            // The worker restores the factory source after any queued enable, and clears the claim.
++            Fx11ClusterProjection.disableAsync(context)
++            super.onStop()
++            return
++        }
+         if (GeelyClusterDisplay.supported()) {
+             projectionHandler.removeCallbacks(projectionTick)
+             // Hand the projection back only while DiPlay still holds it. The switch is head-unit-wide
+@@ -294,7 +313,27 @@ internal class ClusterMapPresentation(
+ 
+         /** Keep the 5/5.1 selection order, then try the measured DiLink 4 projection display. */
+         fun findDisplay(context: Context, theme: DiLink51ClusterLayout.Theme = DiLink51ClusterLayout.theme(context)): Display? {
+-            val displays = context.getSystemService(DisplayManager::class.java)
++            val manager = context.getSystemService(DisplayManager::class.java)
++            if (Fx11ClusterDisplay.supported() && manager != null) {
++                // Some FX11 units expose the instrument only through getDisplays(), not the
++                // presentation category. Read both, deduplicate, then prefer display 4 / 3.
++                val candidates = LinkedHashMap<Int, Display>()
++                manager.displays?.forEach { display -> candidates[display.displayId] = display }
++                manager.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)?.forEach { display ->
++                    candidates[display.displayId] = display
++                }
++                return candidates.values
++                    .filter { display ->
++                        val size = sizeOf(display)
++                        Fx11ClusterDisplay.matches(display, size.x, size.y)
++                    }
++                    .sortedWith(compareBy<Display>(
++                        { Fx11ClusterDisplay.rank(it.displayId) },
++                        { it.displayId },
++                    ))
++                    .firstOrNull()
++            }
++            val displays = manager
+                 ?.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION) ?: return null
+             val name = DiLink51ClusterLayout.displayName(
+                 displays.map { it.name }, android.os.Build.FINGERPRINT, theme,
+@@ -330,6 +369,14 @@ internal class ClusterMapPresentation(
+ 
+         fun diagnosticReport(context: Context): String = buildString {
+             appendLine("clusterEnabled=${AirPlayPersistence.loadClusterMapEnabled(context)}")
++            appendLine("geelyClusterRoute=${when {
++                Fx11ClusterDisplay.supported() -> "fx11-ecarx"
++                GeelyClusterDisplay.supported() -> "cs11-dim"
++                else -> "none"
++            }}")
++            appendLine("headUnitBuild=device:${android.os.Build.DEVICE} product:${android.os.Build.PRODUCT} " +
++                "model:${android.os.Build.MODEL} hardware:${android.os.Build.HARDWARE}")
++            appendLine("fx11Switch=${Fx11ClusterProjection.diagnosticReport(context)}")
+             appendLine("projectionShapeRequested=${com.shilapi.xcertplay.hud.BydOutputSettings.clusterProjectionShape(context)} (request, not measured vehicle state)")
+             appendLine("playerSelected=${com.shilapi.xcertplay.airplay.ClusterPlayerSettings.selected(context)}")
+             appendLine("playerFitVisible=${com.shilapi.xcertplay.airplay.ClusterPlayerSettings.fitVisible(context)} (foreground only; native composition unchanged)")
+diff --git a/common/src/main/java/com/shilapi/xcertplay/ConnectionFailureGuidance.kt b/common/src/main/java/com/shilapi/xcertplay/ConnectionFailureGuidance.kt
+index 6341d59..77b5629 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/ConnectionFailureGuidance.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/ConnectionFailureGuidance.kt
+@@ -86,6 +86,7 @@ internal object ConnectionFailureGuidance {
+         WirelessHotspotMode.MANUAL -> R.string.connection_help_hotspot
+         WirelessHotspotMode.EXISTING_WIFI -> R.string.connection_help_existing_wifi
+         WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> R.string.connection_help_wifi_direct
++        WirelessHotspotMode.AUTOMATIC -> R.string.connection_help_general
+     }
+ 
+     /** Only the car hotspot is a network the driver joins on the iPhone. */
+diff --git a/common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt b/common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt
+index 3758647..945bf40 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt
+@@ -445,6 +445,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+         // A previous run may have been killed while it held the cluster projection; hand it back
+         // before showing anything, so the cluster is not left on DiPlay's last frame.
+         GeelyClusterProjection.releaseStale(applicationContext)
++        Fx11ClusterProjection.releaseStale(applicationContext)
+         PhoneAudioRoute.attach(applicationContext)
+         WindowCompat.setDecorFitsSystemWindows(window, false)
+         if (Build.VERSION.SDK_INT >= 28) {
+@@ -1073,6 +1074,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+         }
+         card.addView(connectButton, matchButton(height = if (compact) 54 else 68))
+         val connectionHint = when (AirPlayPersistence.loadWirelessHotspotMode(this)) {
++            WirelessHotspotMode.AUTOMATIC -> getString(R.string.hotspot_hint_auto)
+             WirelessHotspotMode.EXISTING_WIFI -> getString(R.string.existing_wifi_hint)
+             WirelessHotspotMode.MANUAL -> getString(R.string.hotspot_hint_manual)
+             WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> getString(R.string.hotspot_hint_local)
+@@ -2535,8 +2537,10 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+                 DiLink4ClusterDisplay.matches(clusterDisplay.name, clusterSize.x, clusterSize.y))
+             // A cluster whose stream is the whole panel: the safe area describes what the cluster
+             // keeps visible, so the scale presets and the BYD small/full-navi stream pause do not apply.
+-            val fullPanelCluster = diLink4 || (clusterDisplay != null && clusterSize != null &&
+-                GeelyClusterDisplay.supported() && GeelyClusterDisplay.matches(clusterDisplay, clusterSize.x, clusterSize.y))
++            val geelyCluster = clusterDisplay != null && clusterSize != null &&
++                ((GeelyClusterDisplay.supported() && GeelyClusterDisplay.matches(clusterDisplay, clusterSize.x, clusterSize.y)) ||
++                    (Fx11ClusterDisplay.supported() && Fx11ClusterDisplay.matches(clusterDisplay, clusterSize.x, clusterSize.y)))
++            val fullPanelCluster = diLink4 || geelyCluster
+             val clusterMapEnabled = AirPlayPersistence.loadClusterMapEnabled(this)
+             reconnectingToggle(card, getString(R.string.carplay_map_on_instrument_cluster_experimental),
+                 if (clusterDisplay != null || adbCluster) getString(R.string.shows_the_iphone_s_cluster_map_on_the_instrument_cluster_c)
+@@ -2545,6 +2549,13 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+                 AirPlayPersistence.saveClusterMapEnabled(this, it)
+                 render()
+             }
++            if (Fx11ClusterDisplay.supported()) {
++                card.addView(label(getString(R.string.fx11_cluster_map_hint), 14, MUTED))
++                card.addView(button(getString(R.string.fx11_restore_stock_cluster), false) {
++                    Fx11ClusterProjection.forceStockAsync(this)
++                    toast(getString(R.string.fx11_restore_stock_requested))
++                }, settingsButtonLayout(8, 8))
++            }
+             if (clusterMapEnabled) {
+                 val physicalCluster = clusterDisplay != null || adbCluster || diLink3
+                 val player = com.shilapi.xcertplay.airplay.ClusterPlayerSettings.selected(this)
+@@ -2953,7 +2964,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+         val preferredPrefix = when (AirPlayPersistence.loadWirelessHotspotMode(this)) {
+             WirelessHotspotMode.WIFI_P2P -> "p2p"
+             WirelessHotspotMode.LOCAL_ONLY_HOTSPOT -> "ap"
+-            WirelessHotspotMode.MANUAL, WirelessHotspotMode.EXISTING_WIFI -> "wlan"
++            WirelessHotspotMode.AUTOMATIC, WirelessHotspotMode.MANUAL, WirelessHotspotMode.EXISTING_WIFI -> "wlan"
+         }
+         val addresses = SettingsBackupServer.addressCandidates(preferredPrefix)
+         // The same page serves both; opened from Diagnostics, it says what the driver came for.
+@@ -4183,17 +4194,26 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+ 
+     private fun wirelessLinkControls(parent: LinearLayout) {
+         val mode = if (pendingCarHotspotSetup) WirelessHotspotMode.MANUAL else AirPlayPersistence.loadWirelessHotspotMode(this)
+-        val modes = listOf(WirelessHotspotMode.MANUAL, WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.EXISTING_WIFI)
++        val modes = listOf(
++            WirelessHotspotMode.AUTOMATIC,
++            WirelessHotspotMode.MANUAL,
++            WirelessHotspotMode.WIFI_P2P,
++            WirelessHotspotMode.EXISTING_WIFI,
++        )
+         // #1256: some firmware has no Wi-Fi Direct at all, so that choice could never connect.
+         val wifiDirect = WifiDirectSupport.available(this)
+-        val titles = listOf(getString(R.string.settings_built_in_car_hotspot_recommended),
++        val titles = listOf(
++            getString(R.string.automatic_connection),
++            getString(R.string.settings_built_in_car_hotspot_recommended),
+             if (wifiDirect) getString(R.string.wifi_direct)
+             else "${getString(R.string.wifi_direct)}$VALUE_SEPARATOR${getString(R.string.settings_wifi_direct_unavailable)}",
+-            getString(R.string.existing_wifi_title))
++            getString(R.string.existing_wifi_title),
++        )
+         val descriptions = listOf(
++            getString(R.string.hotspot_hint_auto),
+             getString(R.string.hotspot_mode_manual_desc),
+             getString(if (wifiDirect) R.string.hotspot_mode_p2p_desc else R.string.this_head_unit_does_not_support_wi_fi_direct),
+-            getString(R.string.existing_wifi_description)
++            getString(R.string.existing_wifi_description),
+         )
+         val wide = resources.configuration.screenWidthDp >= 850
+         val choices = if (wide) row().apply { gravity = Gravity.TOP } else column()
+@@ -4284,6 +4304,8 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+                 AirPlayPersistence.saveWifiDirectScanPause(this, it)
+                 markReconnectNeeded()
+             }
++        } else if (mode == WirelessHotspotMode.AUTOMATIC) {
++            parent.addView(label(getString(R.string.hotspot_hint_auto), 16, MUTED))
+         } else if (mode == WirelessHotspotMode.EXISTING_WIFI) {
+             parent.addView(label(getString(R.string.existing_wifi_instructions), 16, MUTED))
+             parent.addView(button(getString(R.string.open_car_wi_fi_settings), false) { openCarClientWifiSettings() }, matchButton(12, 60))
+@@ -5106,7 +5128,7 @@ class DiPlayActivity : ComponentActivity(), AppAppearanceOwner {
+         // so the switch stays until it is turned off.
+         if (DiLink51ClusterLayout.supported() && !adbCluster) return WheelZoomSettings.enabled(this)
+         // The wheel map zoom is driven by BYD media/custom keys; the Geely cluster has no such source yet.
+-        if (GeelyClusterDisplay.supported()) return false
++        if (GeelyClusterDisplay.supported() || Fx11ClusterDisplay.supported()) return false
+         return adbCluster || ClusterMapPresentation.findDisplay(this) != null
+     }
+ 
+diff --git a/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterDisplay.kt b/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterDisplay.kt
+new file mode 100644
+index 0000000..ae410df
+--- /dev/null
++++ b/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterDisplay.kt
+@@ -0,0 +1,78 @@
++package com.shilapi.xcertplay
++
++import android.view.Display
++import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
++import com.shilapi.xcertplay.airplay.AirPlaySafeArea
++import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
++import com.shilapi.xcertplay.airplay.SafeAreaRect
++
++/**
++ * 2023 Geely Boyue L / FX11 instrument cluster (1920x532, ECARX head unit).
++ *
++ * <p>The FX11 instrument is not reached through the DIM service used by the measured
++ * `CS11_A4` head unit. The FX11 cluster becomes an Android rendering surface only after
++ * the head unit's three-screen function (ECARX XUI `0x20320500`) or its VHAL overlay property
++ * (`0x21408636`) is switched; this is the path used by the community
++ * `limrbrown74-lab/cluster-projector` project for the same car.
++ *
++ * <p>Selection is deliberately limited to a non-default display that reports exactly 1920x532.
++ * The center screen is 1440x1920, the HUD is 800x480 and the passenger screen is 2880x1080 on the
++ * measured FX11, so the size distinguishes the instrument panel. The head unit still has to expose
++ * the display to this app; if it does not, [ClusterMapPresentation.findDisplay] returns null and no
++ * stream or switch is attempted.
++ */
++internal object Fx11ClusterDisplay {
++
++    const val STREAM_WIDTH = 1920
++    const val STREAM_HEIGHT = 532
++
++    /** Measured FX11 display ids: display 4 is preferred, display 3 is the backup. */
++    private const val PREFERRED_DISPLAY_ID = 4
++    private const val SECONDARY_DISPLAY_ID = 3
++
++    fun supported(
++        device: String = android.os.Build.DEVICE,
++        product: String = android.os.Build.PRODUCT,
++        model: String = android.os.Build.MODEL,
++    ): Boolean {
++        if (GeelyClusterDisplay.supported(device, product, model)) return false
++        if (model.equals("CS11_A4", ignoreCase = true)) return false
++        val ids = listOf(device, product, model)
++        if (ids.any { it.contains("fx11", ignoreCase = true) }) return true
++        // The head unit product is the same on the CS11_A4 route; a different model on that
++        // product is the Boyue L / FX11 family. Keep the measured CS11 model on its own path.
++        return product.equals("geely_fx11", ignoreCase = true)
++    }
++
++    /** The instrument panel is the 1920x532 non-default display; its localized name is not stable. */
++    fun matches(display: Display, width: Int, height: Int): Boolean =
++        display.displayId != Display.DEFAULT_DISPLAY &&
++            width == STREAM_WIDTH && height == STREAM_HEIGHT
++
++    /** Display 4 first, then display 3, then any other matching display by id. */
++    fun rank(displayId: Int): Int = when (displayId) {
++        PREFERRED_DISPLAY_ID -> 0
++        SECONDARY_DISPLAY_ID -> 1
++        else -> 2
++    }
++
++    fun streamConfig(
++        content: CarPlayClusterDisplay.Content,
++        safeAreaRect: SafeAreaRect? = null,
++        markerXPercent: Int? = null,
++        markerYPercent: Int? = null,
++    ): AirPlayDisplayConfig {
++        val config = CarPlayClusterDisplay.config(
++            STREAM_WIDTH,
++            STREAM_HEIGHT,
++            scalePercent = 100,
++            horizontalStep = 0,
++            verticalStep = 0,
++            content = content,
++            markerXPercent = markerXPercent,
++            markerYPercent = markerYPercent,
++        )
++        return if (safeAreaRect == null) config else config.copy(safeArea = AirPlaySafeArea.toInsets(
++            safeAreaRect, STREAM_WIDTH, STREAM_HEIGHT, STREAM_WIDTH, STREAM_HEIGHT))
++    }
++}
+diff --git a/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterProjection.kt b/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterProjection.kt
+new file mode 100644
+index 0000000..6723c3f
+--- /dev/null
++++ b/common/src/main/java/com/shilapi/xcertplay/Fx11ClusterProjection.kt
+@@ -0,0 +1,521 @@
++package com.shilapi.xcertplay
++
++import android.content.Context
++import android.util.Log
++import java.lang.reflect.InvocationHandler
++import java.lang.reflect.Proxy
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicReference
++
++/**
++ * Switches the 2023 Boyue L (FX11) instrument panel's source from the factory QNX rendering to
++ * Android, so [ClusterMapPresentation] can show a CarPlay map there.
++ *
++ * <p>Measured by the community `limrbrown74-lab/cluster-projector` project on a Boyue L FX11
++ * (Galaxy NOS 2.3, Android 11):
++ * <ul>
++ *     <li>The instrumentation display is 1920x532 (display 4 preferred, display 3 fallback).</li>
++ *     <li>Its source is switched with the ECARX XUI three-screen function
++ *     `0x20320500` (GLOBAL zone, value 1 = Android), or, where that API is unavailable, the
++ *     Automotive VHAL property `0x21408636` = 3 (overlay mode), read back through `0x21708B0F`.</li>
++ * </ul>
++ *
++ * <p>These calls go through the vendor services the head unit exposes to normal apps. They do
++ * not modify QNX partitions, root the unit or bypass signature checks, but they do change what
++ * the instrument panel displays. [ClusterMapPresentation] turns them off whenever its projection
++ * stops, a claim is written to disk so a killed process can hand the panel back on the next run,
++ * and Settings offers a manual restore. Enabling them remains an explicit opt-in through
++ * "CarPlay map on instrument cluster".
++ *
++ * <p>All binder setup and read-back work is asynchronous: a connection can block for several
++ * seconds. The one-worker executor also preserves the order of enable, disable and stale-claim
++ * cleanup requests.
++ */
++internal object Fx11ClusterProjection {
++    private const val TAG = "DiPlay-Fx11Cluster"
++
++    private const val ECARX_FUNCTION = 0x20320500
++    private const val ECARX_ZONE_GLOBAL = Int.MIN_VALUE
++    private const val ECARX_CONNECT_TIMEOUT_MS = 8_000L
++
++    private const val VHAL_READ_PROP = 0x21708B0F
++    private const val VHAL_WRITE_PROP = 0x21408636
++    private const val VHAL_MODE_STOCK = 0
++    private const val VHAL_MODE_OVERLAY = 3
++
++    private const val READBACK_ATTEMPTS = 8
++    private const val READBACK_DELAY_MS = 250L
++
++    // 0 = none, 1 = ECARX three-screen, 2 = VHAL overlay. Kept across calls on the worker.
++    private var activePath = 0
++    private var restoreValue = -1
++    private var ecarxCar: Any? = null
++    private var ecarxFunction: Any? = null
++    @Volatile private var state = "idle"
++    private var vhal: Any? = null
++
++    private val worker = Executors.newSingleThreadExecutor { runnable ->
++        Thread(runnable, "diplay-fx11-cluster").apply { isDaemon = true }
++    }
++
++    /** Enables the instrument switch on the worker; safe to call from the main thread. */
++    fun enableAsync(context: Context) {
++        val app = context.applicationContext
++        worker.execute {
++            val enabled = synchronized(Fx11ClusterProjection) { enableNow(app) }
++            Log.i(TAG, "FX11 cluster switch enable=$enabled path=${activeName()} state=$state")
++        }
++    }
++
++    /** Restores the factory instrument and clears the on-disk claim on the worker. */
++    fun disableAsync(context: Context) {
++        val app = context.applicationContext
++        worker.execute {
++            synchronized(Fx11ClusterProjection) { disableNow(app) }
++            Log.i(TAG, "FX11 cluster switch disabled state=$state")
++        }
++    }
++
++    /** Manual recovery entry for Settings; it does not wait for a session. */
++    fun forceStockAsync(context: Context) {
++        val app = context.applicationContext
++        worker.execute { synchronized(Fx11ClusterProjection) { forceStockNow(app) } }
++        Log.i(TAG, "FX11 manual stock restore queued")
++    }
++
++    /**
++     * Hands back an instrument switch a previous process left on, when the user is not asking
++     * DiPlay to project again. The switch carries no owner: only the persisted claim proves
++     * that the remaining Android source may be DiPlay's. A failed probe keeps the claim for the
++     * next start instead of guessing and writing to the instrument.
++     */
++    fun releaseStale(context: Context) {
++        if (!Fx11ClusterDisplay.supported()) {
++            // Not this route; the DIM implementation owns the same claim on CS11_A4.
++            return
++        }
++        if (AirPlayPersistence.loadClusterMapEnabled(context)) return
++        if (!AirPlayPersistence.loadClusterProjectionHeld(context)) return
++        val app = context.applicationContext
++        worker.execute {
++            val action = synchronized(Fx11ClusterProjection) {
++                staleProjectionAction(
++                    heldInProcess = activePath != 0,
++                    claimed = true,
++                    mapEnabled = AirPlayPersistence.loadClusterMapEnabled(app),
++                    supported = Fx11ClusterDisplay.supported(),
++                    projecting = { currentProjection(app) },
++                )
++            }
++            when (action) {
++                StaleProjectionAction.NONE -> Unit
++                StaleProjectionAction.FORGET -> {
++                    Log.i(TAG, "FX11 stale claim no longer matches the instrument; clearing it")
++                    AirPlayPersistence.saveClusterProjectionHeld(app, false)
++                }
++                StaleProjectionAction.HAND_BACK -> {
++                    Log.i(TAG, "FX11 handing back an instrument projection left on by a previous run")
++                    synchronized(Fx11ClusterProjection) { forceStockNow(app) }
++                }
++            }
++        }
++    }
++
++    /**
++     * Read-only state for the diagnostic report. It never connects to ECARX or VHAL and never
++     * writes; it reports class availability, the current in-process switch path and the claim.
++     */
++    fun diagnosticReport(context: Context): String = buildString {
++        append("supported=${Fx11ClusterDisplay.supported()}")
++        append(" activePath=${activeName()}")
++        append(" state=$state")
++        append(" claimed=${AirPlayPersistence.loadClusterProjectionHeld(context)}")
++        append(" ecarxApi=${classPresent(ECARX_CAR_CLASS)}")
++        append(" vhalApi=${classPresent(VHAL_CLASS)}")
++        append(" ecarxConnected=${ecarxFunction != null}")
++    }
++
++    @Synchronized
++    fun activeName(): String = when (activePath) {
++        1 -> "ECARX 三屏"
++        2 -> "VHAL 叠加"
++        else -> "未切换"
++    }
++
++    @Synchronized
++    private fun enableNow(context: Context): Boolean {
++        if (activePath != 0) return true
++        if (enableEcarx(context)) {
++            activePath = 1
++            state = "ecarx_on"
++            AirPlayPersistence.saveClusterProjectionHeld(context, true)
++            return true
++        }
++        if (enableVhal()) {
++            activePath = 2
++            state = "vhal_on"
++            AirPlayPersistence.saveClusterProjectionHeld(context, true)
++            return true
++        }
++        state = "unavailable"
++        Log.w(TAG, "FX11 cluster switch unavailable: neither ECARX 0x$ECARX_FUNCTION nor VHAL 0x$VHAL_WRITE_PROP could be used")
++        return false
++    }
++
++    @Synchronized
++    private fun disableNow(context: Context) {
++        try {
++            when (activePath) {
++                1 -> ecarxWrite(0)
++                2 -> writeVhal(VHAL_MODE_STOCK)
++            }
++        } catch (error: Throwable) {
++            Log.w(TAG, "FX11 cluster switch disable failed", error)
++        } finally {
++            closeEcarx()
++            activePath = 0
++            restoreValue = -1
++            state = "off"
++            AirPlayPersistence.saveClusterProjectionHeld(context, false)
++        }
++    }
++
++    /**
++     * Best-effort restore used by the manual button and by stale-claim recovery. It reads the
++     * current state first when possible so a stock-map projection is not turned off by accident.
++     */
++    @Synchronized
++    private fun forceStockNow(context: Context) {
++        val current = runCatching { currentProjection(context) }.getOrNull()
++        if (current == false) {
++            state = "off"
++            AirPlayPersistence.saveClusterProjectionHeld(context, false)
++            return
++        }
++        try {
++            if (connectEcarx(context) && ecarxValidated()) {
++                if (ecarxWrite(0)) Log.i(TAG, "FX11 manual restore: ECARX -> 0")
++            }
++        } catch (error: Throwable) {
++            Log.i(TAG, "FX11 manual restore: ECARX unavailable", error)
++        } finally {
++            closeEcarx()
++        }
++        try {
++            if (vhalService() != null && writeVhal(VHAL_MODE_STOCK)) {
++                Log.i(TAG, "FX11 manual restore: VHAL -> 0")
++            }
++        } catch (error: Throwable) {
++            Log.i(TAG, "FX11 manual restore: VHAL unavailable", error)
++        }
++        state = "off"
++        activePath = 0
++        restoreValue = -1
++        AirPlayPersistence.saveClusterProjectionHeld(context, false)
++    }
++
++    /** Reads the instrument source; null means neither service could answer. */
++    @Synchronized
++    private fun currentProjection(context: Context): Boolean? {
++        if (activePath == 1) return true
++        if (activePath == 2) return true
++        if (connectEcarx(context) && ecarxValidated()) {
++            try {
++                return when (ecarxRead()) {
++                    1 -> true
++                    0 -> false
++                    else -> null
++                }
++            } finally {
++                closeEcarx()
++            }
++        }
++        closeEcarx()
++        val value = runCatching { readVhal() }.getOrNull()
++        return when (value) {
++            VHAL_MODE_OVERLAY -> true
++            VHAL_MODE_STOCK -> false
++            else -> null
++        }
++    }
++
++    // --------------------------------------------------------------- ECARX
++
++    /** ECARX needs a context to create the car client. */
++    private fun connectEcarx(context: Context?): Boolean {
++        if (ecarxFunction != null) return true
++        if (context == null) return false
++        try {
++            val carClass = Class.forName(ECARX_CAR_CLASS)
++            val carType = Class.forName(ECARX_CAR_TYPE_CLASS)
++            val car = carClass.getMethod("create", Context::class.java)
++                .invoke(null, context.applicationContext) ?: return false
++            ecarxCar = car
++
++            val connectType = runCatching {
++                Class.forName("com.ecarx.xui.adaptapi.binder.IConnectable")
++            }.getOrNull()
++            if (connectType != null && connectType.isInstance(car)) {
++                val watcherType = Class.forName("com.ecarx.xui.adaptapi.binder.IConnectable\$IConnectWatcher")
++                val ready = CountDownLatch(1)
++                val function = AtomicReference<Any?>()
++                val failure = AtomicReference<Throwable?>()
++                val handler = InvocationHandler { proxy, method, args ->
++                    when (method.name) {
++                        "onConnected" -> {
++                            try {
++                                function.set(carType.getMethod("getICarFunction").invoke(car))
++                            } catch (error: Throwable) {
++                                failure.set(error)
++                            }
++                            ready.countDown()
++                        }
++                        "onDisConnected" -> {
++                            ecarxFunction = null
++                            Log.w(TAG, "ECARX API disconnected")
++                        }
++                        "toString" -> "DiPlay ECARX watcher"
++                        "equals" -> proxy === (args?.firstOrNull())
++                        "hashCode" -> System.identityHashCode(proxy)
++                    }
++                    null
++                }
++                val loader = watcherType.classLoader ?: Fx11ClusterProjection::class.java.classLoader
++                val watcher = Proxy.newProxyInstance(loader, arrayOf(watcherType), handler)
++                connectType.getMethod("registerConnectWatcher", watcherType).invoke(car, watcher)
++                // Some head units already have the API connected and never call onConnected.
++                val direct = runCatching { carType.getMethod("getICarFunction").invoke(car) }.getOrNull()
++                if (direct != null) {
++                    ecarxFunction = direct
++                    return true
++                }
++                if (!ready.await(ECARX_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
++                    Log.w(TAG, "ECARX API connection timed out")
++                    return false
++                }
++                if (failure.get() != null) {
++                    Log.w(TAG, "ECARX getICarFunction failed", failure.get())
++                    return false
++                }
++                ecarxFunction = function.get()
++            } else {
++                ecarxFunction = carType.getMethod("getICarFunction").invoke(car)
++            }
++            if (ecarxFunction == null) {
++                Log.w(TAG, "ECARX getICarFunction returned null")
++                return false
++            }
++            return true
++        } catch (error: Throwable) {
++            Log.w(TAG, "ECARX connection failed", error)
++            closeEcarx()
++            return false
++        }
++    }
++
++    private fun closeEcarx() {
++        try {
++            ecarxFunction = null
++            val car = ecarxCar
++            ecarxCar = null
++            if (car != null) {
++                runCatching {
++                    Class.forName("com.ecarx.xui.adaptapi.binder.IConnectable")
++                        .getMethod("disconnect").invoke(car)
++                }
++            }
++        } catch (ignored: Throwable) {
++        }
++    }
++
++    private fun ecarxCall(name: String, vararg args: Int): Any? {
++        val function = ecarxFunction ?: return null
++        val functionClass = Class.forName("com.ecarx.xui.adaptapi.car.base.ICarFunction")
++        val method = functionClass.getMethod(name, *Array(args.size) { Int::class.javaPrimitiveType!! })
++        return method.invoke(function, *args.toTypedArray())
++    }
++
++    private fun ecarxValidated(): Boolean = try {
++        val supported = ecarxCall("isFunctionSupported", ECARX_FUNCTION, ECARX_ZONE_GLOBAL)
++        val active = supported?.toString()?.equals("active", ignoreCase = true) == true
++        if (!active) {
++            Log.w(TAG, "ECARX function 0x$ECARX_FUNCTION is not active: $supported")
++            false
++        } else {
++            containsInt(ecarxCall("getSupportedFunctionZones", ECARX_FUNCTION), ECARX_ZONE_GLOBAL) &&
++                containsInt(ecarxCall("getSupportedFunctionValue", ECARX_FUNCTION, ECARX_ZONE_GLOBAL), 0) &&
++                containsInt(ecarxCall("getSupportedFunctionValue", ECARX_FUNCTION, ECARX_ZONE_GLOBAL), 1)
++        }
++    } catch (error: Throwable) {
++        Log.w(TAG, "ECARX validation failed", error)
++        false
++    }
++
++    private fun ecarxRead(): Int? = try {
++        (ecarxCall("getFunctionValue", ECARX_FUNCTION, ECARX_ZONE_GLOBAL) as? Number)?.toInt()
++    } catch (error: Throwable) {
++        null
++    }
++
++    private fun ecarxWrite(value: Int): Boolean = try {
++        ecarxCall("setFunctionValue", ECARX_FUNCTION, ECARX_ZONE_GLOBAL, value) == true
++    } catch (error: Throwable) {
++        Log.w(TAG, "ECARX write($value) failed", error)
++        false
++    }
++
++    private fun enableEcarx(context: Context): Boolean {
++        if (!connectEcarx(context)) return false
++        if (!ecarxValidated()) {
++            closeEcarx()
++            return false
++        }
++        val before = ecarxRead()
++        if (before == null || (before != 0 && before != 1)) {
++            Log.w(TAG, "ECARX unknown instrument source value: $before")
++            closeEcarx()
++            return false
++        }
++        restoreValue = before
++        if (!ecarxWrite(1)) {
++            closeEcarx()
++            return false
++        }
++        repeat(READBACK_ATTEMPTS) {
++            if (ecarxRead() == 1) {
++                Log.i(TAG, "ECARX read-back confirmed (before=$before)")
++                return true
++            }
++            sleep(READBACK_DELAY_MS)
++        }
++        Log.w(TAG, "ECARX read-back did not confirm; restoring $before")
++        ecarxWrite(before)
++        closeEcarx()
++        return false
++    }
++
++    // ---------------------------------------------------------------- VHAL
++
++    private fun vhalService(): Any? {
++        if (vhal != null) return vhal
++        vhal = runCatching {
++            val vehicleClass = Class.forName(VHAL_CLASS)
++            vehicleClass.getMethod("getService", String::class.java, java.lang.Boolean.TYPE)
++                .invoke(null, "default", false)
++        }.getOrNull()
++        return vhal
++    }
++
++    private fun enableVhal(): Boolean {
++        return try {
++        val vehicle = vhalService() ?: return false
++        val vehicleClass = Class.forName(VHAL_CLASS)
++        val propValueClass = Class.forName("android.hardware.automotive.vehicle.V2_0.VehiclePropValue")
++        val configClass = Class.forName("android.hardware.automotive.vehicle.V2_0.VehiclePropConfig")
++        val configs = vehicleClass.getMethod("getAllPropConfigs").invoke(vehicle)
++        var readAccess = -1
++        var writeAccess = -1
++        if (configs is Iterable<*>) {
++            for (config in configs) {
++                if (config == null) continue
++                val prop = (configClass.getField("prop").get(config) as? Number)?.toInt() ?: continue
++                val access = (configClass.getField("access").get(config) as? Number)?.toInt() ?: continue
++                if (prop == VHAL_READ_PROP) readAccess = access
++                if (prop == VHAL_WRITE_PROP) writeAccess = access
++            }
++        }
++        if ((readAccess and 1) == 0 || (writeAccess and 2) == 0) {
++            Log.w(TAG, "VHAL DIM properties missing (read=$readAccess write=$writeAccess)")
++            return false
++        }
++        val before = readVhal() ?: return false
++        restoreValue = before
++        if (!writeVhal(VHAL_MODE_OVERLAY)) return false
++        repeat(READBACK_ATTEMPTS) {
++            if (readVhal() == VHAL_MODE_OVERLAY) return true
++            sleep(READBACK_DELAY_MS)
++        }
++        writeVhal(VHAL_MODE_STOCK)
++        false
++    } catch (error: Throwable) {
++        Log.w(TAG, "VHAL path unavailable", error)
++        false
++    }
++    }
++
++    private fun readVhal(): Int? {
++        return try {
++        val vehicle = vhalService() ?: return null
++        val vehicleClass = Class.forName(VHAL_CLASS)
++        val propValueClass = Class.forName("android.hardware.automotive.vehicle.V2_0.VehiclePropValue")
++        val request = propValueClass.getConstructor().newInstance()
++        propValueClass.getField("prop").setInt(request, VHAL_READ_PROP)
++        propValueClass.getField("areaId").setInt(request, 0)
++        val result = arrayOfNulls<Int>(1)
++        val callbackClass = Class.forName("android.hardware.automotive.vehicle.V2_0.IVehicle\$getCallback")
++        val callbackHandler = InvocationHandler { _, method, args ->
++            if (method.name == "onValues" && args != null && args.size >= 2) {
++                val values = args[1] as? Iterable<*>
++                val entry = values?.firstOrNull()
++                if (entry != null) {
++                    val raw = propValueClass.getField("value").get(entry)
++                    val ints = raw?.javaClass?.getField("int32Values")?.get(raw) as? List<*>
++                    val first = ints?.firstOrNull() as? Number
++                    if (first != null) result[0] = first.toInt()
++                }
++            }
++            null
++        }
++        val callback = Proxy.newProxyInstance(
++            callbackClass.classLoader ?: Fx11ClusterProjection::class.java.classLoader,
++            arrayOf(callbackClass),
++            callbackHandler,
++        )
++        vehicleClass.getMethod("get", propValueClass, callbackClass).invoke(vehicle, request, callback)
++        result[0]
++    } catch (error: Throwable) {
++        Log.w(TAG, "VHAL read failed", error)
++        null
++    }
++    }
++
++    private fun writeVhal(mode: Int): Boolean {
++        return try {
++        val vehicle = vhalService() ?: return false
++        val vehicleClass = Class.forName(VHAL_CLASS)
++        val propValueClass = Class.forName("android.hardware.automotive.vehicle.V2_0.VehiclePropValue")
++        val request = propValueClass.getConstructor().newInstance()
++        propValueClass.getField("prop").setInt(request, VHAL_WRITE_PROP)
++        propValueClass.getField("areaId").setInt(request, 0)
++        val raw = propValueClass.getField("value").get(request)
++        val ints = raw.javaClass.getField("int32Values").get(raw) as MutableList<Int>
++        ints.add(mode)
++        val status = vehicleClass.getMethod("set", propValueClass).invoke(vehicle, request)
++        (status as? Number)?.toInt() == 0
++    } catch (error: Throwable) {
++        Log.w(TAG, "VHAL write($mode) failed", error)
++        false
++    }
++    }
++
++    // -------------------------------------------------------------- helpers
++
++    private fun sleep(millis: Long) {
++        try {
++            Thread.sleep(millis)
++        } catch (ignored: InterruptedException) {
++            Thread.currentThread().interrupt()
++        }
++    }
++
++    private fun containsInt(array: Any?, value: Int): Boolean =
++        array is IntArray && array.contains(value)
++
++    private fun classPresent(name: String): Boolean = runCatching { Class.forName(name) }.isSuccess
++
++    private const val ECARX_CAR_CLASS = "com.ecarx.xui.adaptapi.car.Car"
++    private const val ECARX_CAR_TYPE_CLASS = "com.ecarx.xui.adaptapi.car.ICar"
++    private const val VHAL_CLASS = "android.hardware.automotive.vehicle.V2_0.IVehicle"
++}
+diff --git a/common/src/main/java/com/shilapi/xcertplay/GeelyClusterProjection.kt b/common/src/main/java/com/shilapi/xcertplay/GeelyClusterProjection.kt
+index 91d235b..7ea4e8a 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/GeelyClusterProjection.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/GeelyClusterProjection.kt
+@@ -94,6 +94,9 @@ internal object GeelyClusterProjection {
+      * switch and this decides on the next start whether the switch can still be handed back.
+      */
+     fun releaseStale(context: Context) {
++        // FX11 uses the ECARX/VHAL switch and its own stale-claim recovery; the shared claim
++        // belongs to that route there. Do not discard it from the DIM implementation.
++        if (Fx11ClusterDisplay.supported()) return
+         val action = staleProjectionAction(
+             heldInProcess = heldInProcess,
+             claimed = AirPlayPersistence.loadClusterProjectionHeld(context),
+diff --git a/common/src/main/java/com/shilapi/xcertplay/GeelySteeringEventDecoder.kt b/common/src/main/java/com/shilapi/xcertplay/GeelySteeringEventDecoder.kt
+new file mode 100644
+index 0000000..ef49a23
+--- /dev/null
++++ b/common/src/main/java/com/shilapi/xcertplay/GeelySteeringEventDecoder.kt
+@@ -0,0 +1,41 @@
++package com.shilapi.xcertplay
++
++/** Normalizes OneOS aliases before filtering; reports observations even when not forwarded. */
++internal class GeelySteeringEventDecoder(
++    private val record: (String) -> Unit,
++    private val emit: (GeelySteeringKeyEvent) -> Unit,
++) {
++    private val down = mutableSetOf<Int>()
++    private val lastUp = mutableMapOf<Int, Long>()
++
++    @Synchronized
++    fun accept(transaction: Int, raw: Int, action: Int, now: Long) {
++        val key = GeelySteeringKeyCodes.canonicalize(raw)
++        var result = "ignored"
++        val event = if (key == null) null else when (transaction) {
++            1 -> when (action) {
++                GeelySteeringKeyEvent.ACTION_DOWN ->
++                    if (down.add(key)) GeelySteeringKeyEvent(key, raw, action, now) else null
++                GeelySteeringKeyEvent.ACTION_UP -> {
++                    val wasDown = down.remove(key)
++                    lastUp[key] = now
++                    if (wasDown) GeelySteeringKeyEvent(key, raw, action, now) else null
++                }
++                else -> null
++            }
++            2, 5, 6 -> {
++                val followsRaw = key in down || lastUp[key]?.let { now - it in 0 until 1_500L } == true
++                val gesture = when (transaction) {
++                    2 -> GeelySteeringKeyEvent.ACTION_SINGLE
++                    5 -> GeelySteeringKeyEvent.ACTION_LONG
++                    else -> GeelySteeringKeyEvent.ACTION_DOUBLE
++                }
++                if (followsRaw) null else GeelySteeringKeyEvent(key, raw, gesture, now)
++            }
++            else -> null
++        }
++        if (event != null) result = "forwarded"
++        record("oneOs raw=$raw canonical=${key ?: -1} transaction=$transaction action=$action result=$result")
++        event?.let(emit)
++    }
++}
+diff --git a/common/src/main/java/com/shilapi/xcertplay/GeelySteeringWheelInputChannel.kt b/common/src/main/java/com/shilapi/xcertplay/GeelySteeringWheelInputChannel.kt
+new file mode 100644
+index 0000000..309ef96
+--- /dev/null
++++ b/common/src/main/java/com/shilapi/xcertplay/GeelySteeringWheelInputChannel.kt
+@@ -0,0 +1,323 @@
++package com.shilapi.xcertplay
++
++import android.content.ComponentName
++import android.content.Context
++import android.content.Intent
++import android.content.ServiceConnection
++import android.os.Binder
++import android.os.Build
++import android.os.Handler
++import android.os.IBinder
++import android.os.IInterface
++import android.os.Looper
++import android.os.Parcel
++import android.os.SystemClock
++import android.util.Log
++
++internal data class GeelySteeringKeyEvent(
++    val keyCode: Int,
++    val rawKeyCode: Int,
++    val action: Int,
++    val eventTimeMs: Long,
++) {
++    companion object {
++        const val ACTION_DOWN = 0
++        const val ACTION_UP = 1
++        const val ACTION_SINGLE = 2
++        const val ACTION_LONG = 3
++        const val ACTION_DOUBLE = 4
++    }
++}
++
++/**
++ * Passive listener for the OneOS steering input service used by Geely head units.
++ * The listener never asks OneOS to intercept a key, so the vehicle's normal key handling remains active.
++ */
++internal class GeelySteeringWheelInputChannel(
++    context: Context,
++    private val onEvent: (GeelySteeringKeyEvent) -> Unit,
++) : AutoCloseable {
++    companion object {
++        private const val TAG = "DiPlay-GeelyWheel"
++        private const val ONE_OS_PACKAGE = "com.geely.service.oneosapi"
++        private const val ONE_OS_SERVICE = "$ONE_OS_PACKAGE.OneOSApiService"
++        private const val SERVICE_MANAGER_DESCRIPTOR = "com.geely.lib.oneosapi.IServiceManager"
++        private const val INPUT_MANAGER_DESCRIPTOR = "com.geely.lib.oneosapi.input.IInputManager"
++        private const val INPUT_LISTENER_DESCRIPTOR = "com.geely.lib.oneosapi.input.IInputListener"
++        private const val INPUT_SERVICE_TYPE = 8
++        private const val TRANSACTION_GET_SERVICE = 2
++        private const val TRANSACTION_REGISTER = 3
++        private const val TRANSACTION_UNREGISTER = 4
++        private const val CONNECT_RETRY_MS = 2_000L
++
++        fun isKnownGeelyHeadUnit(): Boolean = Build.MODEL.orEmpty().uppercase().let { model ->
++            model.contains("G636") || model.contains("FX11") || model.contains("KX11")
++        }
++
++        fun enabledByDefault(): Boolean = isKnownGeelyHeadUnit() &&
++            (!Build.MODEL.orEmpty().contains("KX11", ignoreCase = true) ||
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
++    }
++
++    private val app = context.applicationContext
++    private val lock = Any()
++    private val mainHandler = Handler(Looper.getMainLooper())
++    private val recentEvents = ArrayDeque<String>()
++    private val eventDecoder = GeelySteeringEventDecoder(
++        record = { line -> synchronized(lock) {
++            if (recentEvents.size >= 32) recentEvents.removeFirst()
++            recentEvents.addLast(line)
++        } },
++        emit = onEvent,
++    )
++    @Volatile private var registeredKeys = intArrayOf()
++    private var serviceManager: IBinder? = null
++    private var inputManager: IBinder? = null
++    private var bound = false
++    private var enabled = false
++    private var closed = false
++    private var lastFailure = "NONE"
++    private var serviceMetadata = "NOT_CHECKED"
++
++    private val retryInputService = object : Runnable {
++        override fun run() {
++            synchronized(lock) {
++                if (closed || !enabled || inputManager != null) return
++                inputManager = serviceManager?.let(::getInputService)
++                if (inputManager != null) applyRequestedKeysLocked()
++                else if (bound) mainHandler.postDelayed(this, CONNECT_RETRY_MS)
++            }
++        }
++    }
++
++    private val retryConnection = object : Runnable {
++        override fun run() {
++            synchronized(lock) {
++                if (closed || !enabled || inputManager != null) return
++                unbindLocked()
++                bindLocked()
++            }
++        }
++    }
++
++    private val listener = object : Binder(), IInterface {
++        init { attachInterface(this, INPUT_LISTENER_DESCRIPTOR) }
++
++        override fun asBinder(): IBinder = this
++
++        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
++            if (code == INTERFACE_TRANSACTION) {
++                reply?.writeString(INPUT_LISTENER_DESCRIPTOR)
++                return true
++            }
++            if (code !in 1..6) return super.onTransact(code, data, reply, flags)
++            data.enforceInterface(INPUT_LISTENER_DESCRIPTOR)
++            val rawKeyCode = data.readInt()
++            val action = if (code == 1) data.readInt() else -1
++            data.readInt() // OneOS soft-key function.
++            synchronized(lock) {
++                if (enabled && !closed) eventDecoder.accept(code, rawKeyCode, action, SystemClock.elapsedRealtime())
++            }
++            reply?.writeNoException()
++            return true
++        }
++    }
++
++    private val connection = object : ServiceConnection {
++        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
++            synchronized(lock) {
++                mainHandler.removeCallbacks(retryConnection)
++                serviceManager = service
++                inputManager = service?.let(::getInputService)
++                if (inputManager == null) {
++                    mainHandler.removeCallbacks(retryInputService)
++                    mainHandler.postDelayed(retryInputService, CONNECT_RETRY_MS)
++                } else {
++                    applyRequestedKeysLocked()
++                }
++            }
++        }
++
++        override fun onServiceDisconnected(name: ComponentName?) = resetConnection()
++        override fun onBindingDied(name: ComponentName?) = resetConnection()
++        override fun onNullBinding(name: ComponentName?) = resetConnection()
++    }
++
++    fun setEnabled(value: Boolean) {
++        synchronized(lock) {
++            if (closed || enabled == value) return
++            enabled = value
++            if (!enabled) {
++                mainHandler.removeCallbacks(retryInputService)
++                mainHandler.removeCallbacks(retryConnection)
++                releaseRegisteredLocked()
++                unbindLocked()
++            } else {
++                bindLocked()
++                applyRequestedKeysLocked()
++            }
++        }
++    }
++
++    override fun close() {
++        synchronized(lock) {
++            if (closed) return
++            closed = true
++            enabled = false
++            mainHandler.removeCallbacks(retryInputService)
++            mainHandler.removeCallbacks(retryConnection)
++            releaseRegisteredLocked()
++            unbindLocked()
++        }
++    }
++
++    fun diagnostics(): String = synchronized(lock) {
++        "oneOs enabled=$enabled bound=$bound input=${inputManager != null} registered=${registeredKeys.size} " +
++            "service=$serviceMetadata failure=$lastFailure" + "\n" + recentEvents.joinToString("\n")
++    }
++
++    fun ready(): Boolean = synchronized(lock) { registeredKeys.isNotEmpty() }
++
++    private fun bindLocked() {
++        if (closed || !enabled || bound) return
++        serviceMetadata = runCatching {
++            @Suppress("DEPRECATION")
++            val info = app.packageManager.getServiceInfo(ComponentName(ONE_OS_PACKAGE, ONE_OS_SERVICE), 0)
++            "enabled=${info.enabled && info.applicationInfo.enabled},exported=${info.exported},permission=${info.permission ?: "NONE"}"
++        }.getOrElse { it.javaClass.simpleName }
++        bound = runCatching {
++            app.bindService(
++                Intent().setClassName(ONE_OS_PACKAGE, ONE_OS_SERVICE),
++                connection,
++                Context.BIND_AUTO_CREATE,
++            )
++        }.onFailure {
++            lastFailure = "bind ${it.javaClass.simpleName}: ${it.message?.take(160)}"
++            Log.w(TAG, "OneOS input service bind failed", it)
++        }.getOrDefault(false)
++        if (!bound && lastFailure == "NONE") lastFailure = "service_not_bound"
++        if (!bound) mainHandler.postDelayed(retryConnection, CONNECT_RETRY_MS)
++    }
++
++    private fun resetConnection() {
++        synchronized(lock) {
++            serviceManager = null
++            inputManager = null
++            registeredKeys = intArrayOf()
++            mainHandler.removeCallbacks(retryInputService)
++            mainHandler.removeCallbacks(retryConnection)
++            if (!closed && enabled) mainHandler.postDelayed(retryConnection, CONNECT_RETRY_MS)
++        }
++    }
++
++    private fun unbindLocked() {
++        if (bound) runCatching { app.unbindService(connection) }
++        bound = false
++        serviceManager = null
++        inputManager = null
++        registeredKeys = intArrayOf()
++    }
++
++    private fun getInputService(manager: IBinder): IBinder? = transact(
++        manager,
++        TRANSACTION_GET_SERVICE,
++        SERVICE_MANAGER_DESCRIPTOR,
++        write = { writeInt(INPUT_SERVICE_TYPE) },
++        read = { readStrongBinder() },
++    )
++
++    private fun applyRequestedKeysLocked() {
++        val manager = inputManager ?: return
++        if (!enabled || registeredKeys.isNotEmpty()) return
++        val keyTable = GeelySteeringKeyCodes.oneOsListenerCodes()
++        val registered = transact<Unit>(
++            manager,
++            TRANSACTION_REGISTER,
++            INPUT_MANAGER_DESCRIPTOR,
++            write = {
++                writeStrongBinder(listener)
++                writeString(app.packageName)
++                writeIntArray(keyTable)
++            },
++            read = { Unit },
++        ) != null
++        if (registered) {
++            registeredKeys = keyTable
++            lastFailure = "NONE"
++        }
++    }
++
++    private fun releaseRegisteredLocked() {
++        val manager = inputManager
++        if (manager != null && registeredKeys.isNotEmpty()) {
++            transact<Unit>(
++                manager,
++                TRANSACTION_UNREGISTER,
++                INPUT_MANAGER_DESCRIPTOR,
++                write = {
++                    writeStrongBinder(listener)
++                    writeString(app.packageName)
++                },
++                read = { Unit },
++            )
++        }
++        registeredKeys = intArrayOf()
++    }
++
++    private fun <T> transact(
++        binder: IBinder,
++        code: Int,
++        descriptor: String,
++        write: Parcel.() -> Unit,
++        read: Parcel.() -> T,
++    ): T? {
++        val data = Parcel.obtain()
++        val reply = Parcel.obtain()
++        return try {
++            data.writeInterfaceToken(descriptor)
++            data.write()
++            if (!binder.transact(code, data, reply, 0)) {
++                lastFailure = "transaction=$code unsupported"
++                return null
++            }
++            reply.readException()
++            reply.read()
++        } catch (error: Throwable) {
++            lastFailure = "transaction=$code ${error.javaClass.simpleName}: ${error.message?.take(160)}"
++            Log.w(TAG, "OneOS input transaction failed", error)
++            null
++        } finally {
++            reply.recycle()
++            data.recycle()
++        }
++    }
++}
++
++internal object GeelySteeringKeyCodes {
++    const val MEDIA_PLAY_PAUSE = 200_085
++    const val MEDIA_NEXT = 200_087
++    const val MEDIA_PREVIOUS = 200_088
++    const val VOICE_ASSIST = 200_231
++    const val SEEK_NEXT = 210_005
++    const val SEEK_PREVIOUS = 210_006
++
++    fun canonicalize(keyCode: Int): Int? = when (keyCode) {
++        MEDIA_PLAY_PAUSE, 85 -> MEDIA_PLAY_PAUSE
++        MEDIA_NEXT, 87, 110_005 -> if (keyCode == 87) MEDIA_NEXT else if (keyCode == 110_005) SEEK_NEXT else MEDIA_NEXT
++        MEDIA_PREVIOUS, 88, 110_006 -> if (keyCode == 88) MEDIA_PREVIOUS else if (keyCode == 110_006) SEEK_PREVIOUS else MEDIA_PREVIOUS
++        VOICE_ASSIST, 231 -> VOICE_ASSIST
++        SEEK_NEXT -> SEEK_NEXT
++        SEEK_PREVIOUS -> SEEK_PREVIOUS
++        else -> null
++    }
++
++    /** OneOS dispatches reliably with the full stock listener table; this listener stays passive. */
++    fun oneOsListenerCodes(): IntArray = ((0..283).toList() + intArrayOf(
++        110_001, 110_002, 110_003, 110_004, 110_005, 110_006, 110_007, 110_008, 110_009, 110_010,
++        200_003, 200_004, 200_005, 200_006, 200_024, 200_025, 200_082, 200_085, 200_087, 200_088,
++        200_110, 200_164, 200_176, 200_231, 200_400, 200_600,
++        210_001, 210_002, 210_003, 210_004, 210_005, 210_006, 210_007, 210_008, 210_009, 210_010,
++        210_020, 300_001, 300_002, 300_003, 300_005, 300_010, 300_020, 300_021, 300_022, 300_023,
++        300_030, 300_031,
++    ).toList()).distinct().toIntArray()
++}
+diff --git a/common/src/main/java/com/shilapi/xcertplay/settings/ConnectionSettingsSection.kt b/common/src/main/java/com/shilapi/xcertplay/settings/ConnectionSettingsSection.kt
+index fde0a23..89defbe 100644
+--- a/common/src/main/java/com/shilapi/xcertplay/settings/ConnectionSettingsSection.kt
++++ b/common/src/main/java/com/shilapi/xcertplay/settings/ConnectionSettingsSection.kt
+@@ -49,6 +49,7 @@ object ConnectionSettingsSection {
+     ): SettingsWidgets.ChoiceRowResult<WirelessHotspotMode> {
+         // The car hotspot keeps the radio on one channel; Wi-Fi Direct shares it with the car's network search.
+         val modes = buildList {
++            add(WirelessHotspotMode.AUTOMATIC to context.getString(R.string.automatic_connection))
+             add(WirelessHotspotMode.MANUAL to context.getString(R.string.settings_built_in_car_hotspot_recommended))
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                 add(WirelessHotspotMode.WIFI_P2P to context.getString(R.string.wi_fi_p2p_5_ghz))
+diff --git a/common/src/main/res/values-zh-rCN/strings.xml b/common/src/main/res/values-zh-rCN/strings.xml
+index 6f1496d..1b6ee0c 100644
+--- a/common/src/main/res/values-zh-rCN/strings.xml
++++ b/common/src/main/res/values-zh-rCN/strings.xml
+@@ -18,6 +18,7 @@
+     <string name="settings_built_in_car_hotspot_recommended">车载热点（推荐）</string>
+     <string name="wifi_direct">Wi-Fi Direct</string>
+     <string name="hotspot_hint_manual">车载热点 · 保持车载热点、蓝牙和 iPhone 的 Wi-Fi 开启。</string>
++    <string name="hotspot_hint_auto">DiPlay 会自动选择并准备可用的无线连接。</string>
+     <string name="hotspot_hint_local">打开“连接设置”以保存车载热点信息。</string>
+     <string name="hotspot_hint_p2p">Wi-Fi Direct · 保持车机 Wi-Fi 开关、蓝牙和 iPhone 的 Wi-Fi 开启。</string>
+     <string name="cluster_size_standard">标准 · 最清晰</string>
+@@ -109,7 +110,7 @@
+     <string name="allow_the_connection_permission_to_continue">请授予连接权限以继续</string>
+     <string name="an_independent_carplay_receiver_for_android_head_units_wir">面向 Android 车机的独立 CarPlay 接收器。有线和无线连接均在车机上运行，并使用本地认证。普通 iPhone 无需越狱、Mac、转接器或登录即可连接。\n\n此预览版使用实验性配件身份，仍在测试与不同 iPhone 和车机的兼容性。本产品未经 Apple 认证。</string>
+     <string name="android_9_compatibility">Android 9 兼容性</string>
+-    <string name="app_name">DiPlay</string>
++    <string name="app_name">DiPlay 博越L</string>
+     <string name="app_permissions">应用权限</string>
+     <string name="settings_permissions">权限</string>
+     <string name="settings_permissions_summary">DiPlay 需要的所有权限集中在一处。功能开关仍留在各自的功能中。</string>
+@@ -973,7 +974,7 @@
+     <string name="turn_card_theme_day">始终白天</string>
+     <string name="turn_card_theme_night">始终夜间</string>
+     <string name="settings_disable_media_key_audio_focus">禁用媒体按键音频焦点（实验性）</string>
+-    <string name="settings_disable_media_key_audio_focus_description">CarPlay 音乐播放时不再由 DiPlay 申请媒体音频焦点。若车机将实体音量键路由给 DiPlay，导致音量键无法调节音量，请开启此项。部分依赖音频焦点的车机可能无法继续使用方向盘播放、暂停和切歌键。下次连接 CarPlay 时生效。</string>
++    <string name="settings_disable_media_key_audio_focus_description">CarPlay 音乐播放时不再由 DiPlay 申请媒体音频焦点。若车机将实体音量键路由给 DiPlay，导致音量键无法调节音量，请开启此项。部分依赖音频焦点的车机可能无法继续使用方向盘播放、暂停和切歌键。检测到吉利原厂 CarPlay 车机时此项默认开启。下次连接 CarPlay 时生效。</string>
+     <string name="settings_navigation_prompt_audio_focus">导航播报申请音频焦点</string>
+     <string name="settings_navigation_prompt_audio_focus_description">每次 CarPlay 导航播报期间，DiPlay 申请可压低其他声音的临时音频焦点，播报结束后释放。适用于不放音乐时导航没有声音，或希望导航播报时压低音乐的情况。播报期间车机自身的声音可能变小或暂停。下次连接 CarPlay 时生效。</string>
+     <string name="settings_ambient_album">跟随专辑封面</string>
+@@ -1109,4 +1110,7 @@
+     <string name="settings_cluster_song_worker_hint">通过 ADB 保持一个写入进程常驻，不再每次更新都启动新进程，并从车机自身的软件读取音乐来源 ID。音乐卡片不更新时可以试试；已经正常显示就保持关闭。立即生效。</string>
+     <string name="settings_ambient_short_beats">保留短拍</string>
+     <string name="settings_ambient_short_beats_description">落在两次灯光写入之间的短拍也会显示到灯上，灯光可能闪动得更频繁。保存后生效。</string>
++    <string name="fx11_cluster_map_hint">博越 L（FX11）通过原厂 ECARX 三屏或 VHAL 叠加接口把 1920x532 仪表盘切到 Android。请停车后再开启；如果 CarPlay 停止后原厂仪表没有恢复，请点下方按钮恢复原厂仪表。</string>
++    <string name="fx11_restore_stock_cluster">恢复原厂仪表</string>
++    <string name="fx11_restore_stock_requested">正在恢复原厂仪表…</string>
+ </resources>
+diff --git a/common/src/main/res/values/strings.xml b/common/src/main/res/values/strings.xml
+index 219a4a7..6854deb 100644
+--- a/common/src/main/res/values/strings.xml
++++ b/common/src/main/res/values/strings.xml
+@@ -18,6 +18,7 @@
+     <string name="settings_wifi_direct_auto_band">Auto · %1$s</string>
+     <string name="settings_wifi_direct_band_note">Auto · 5 GHz and Auto · 2.4 GHz keep Wi-Fi Direct in that band and let the car choose the channel. If the car cannot use that band, the connection stops with a message instead of switching band.</string>
+     <string name="hotspot_hint_manual">Built-in car hotspot · Keep the car hotspot, Bluetooth and your iPhone’s Wi-Fi on.</string>
++    <string name="hotspot_hint_auto">DiPlay will choose and prepare the best available wireless connection.</string>
+     <string name="hotspot_hint_local">Open Connection setup to save your built-in car hotspot details.</string>
+     <string name="hotspot_hint_p2p">Wi-Fi Direct · Keep the car’s Wi-Fi switch, Bluetooth and your iPhone’s Wi-Fi on.</string>
+     <string name="cluster_size_standard">Standard · sharpest</string>
+@@ -95,7 +96,7 @@
+     <string name="safe_area_mapping_summary">Safe area: %1$d x %2$d at (%3$d, %4$d) in %5$d x %6$d</string>
+     <string name="settings_android9_compat">The following settings are unavailable and hidden on Android 9 (API 28):\n• HEVC software decoder — hardware decoding is used instead.</string>
+     <string name="settings_mfi_address_hint">Address must start with http:// or https://. Token is optional and sent as an Authorization bearer token.</string>
+-    <string name="app_name">DiPlay</string>
++    <string name="app_name">DiPlay Boyue L</string>
+     <string name="language_section_title">Language</string>
+     <string name="language_app_language">App language</string>
+     <string name="language_system_default">System default</string>
+@@ -1016,7 +1017,7 @@
+     <string name="turn_card_theme_day">Always day</string>
+     <string name="turn_card_theme_night">Always night</string>
+     <string name="settings_disable_media_key_audio_focus">Disable media-key audio focus (experimental)</string>
+-    <string name="settings_disable_media_key_audio_focus_description">Stops DiPlay from requesting media audio focus while CarPlay music is active. Enable this if your head unit routes its physical volume buttons to DiPlay and they no longer adjust volume. Steering-wheel play, pause and track controls may stop working on head units that require focus. Applies at the next CarPlay connection.</string>
++    <string name="settings_disable_media_key_audio_focus_description">Stops DiPlay from requesting media audio focus while CarPlay music is active. Enable this if your head unit routes its physical volume buttons to DiPlay and they no longer adjust volume. Steering-wheel play, pause and track controls may stop working on head units that require focus. On detected Geely factory CarPlay head units this is on by default. Applies at the next CarPlay connection.</string>
+     <string name="settings_navigation_prompt_audio_focus">Navigation prompts ask for audio focus</string>
+     <string name="settings_navigation_prompt_audio_focus_description">During each CarPlay navigation prompt, DiPlay requests temporary audio focus that lets other sound duck, and releases it after the prompt. Try this if prompts are silent until music plays, or if music should get quieter during prompts. The head unit’s own audio may get quieter or pause during prompts. Applies at the next CarPlay connection.</string>
+     <string name="settings_ambient_album">Follow album cover</string>
+@@ -1152,4 +1153,7 @@
+     <string name="settings_cluster_song_worker_hint">Keeps one writer running over ADB instead of starting one for each update, and takes the music source ID from the car’s own software. Try it if the music card does not update; leave it off if it already works. Applies at once.</string>
+     <string name="settings_ambient_short_beats">Keep short beats</string>
+     <string name="settings_ambient_short_beats_description">A beat that falls between two lamp updates still reaches the lamps. The lamps may pulse more often. Changes apply after saving.</string>
++    <string name="fx11_cluster_map_hint">Boyue L (FX11) uses the factory ECARX three-screen or VHAL overlay switch for its 1920x532 instrument panel. Enable this while parked. If the factory instrument does not come back after CarPlay stops, use Restore factory instrument.</string>
++    <string name="fx11_restore_stock_cluster">Restore factory instrument</string>
++    <string name="fx11_restore_stock_requested">Restoring the factory instrument…</string>
+ </resources>
+diff --git a/common/src/test/java/com/shilapi/xcertplay/CarPlayHostSettingsTest.kt b/common/src/test/java/com/shilapi/xcertplay/CarPlayHostSettingsTest.kt
+index de3169a..29122c1 100644
+--- a/common/src/test/java/com/shilapi/xcertplay/CarPlayHostSettingsTest.kt
++++ b/common/src/test/java/com/shilapi/xcertplay/CarPlayHostSettingsTest.kt
+@@ -123,7 +123,8 @@ class CarPlayHostSettingsTest {
+         // Wi-Fi Direct starts on Android 9 and earlier since 2db15060, and Settings offers it there.
+         val menu = invoke("buildSettingsMenu") as View
+         val modes = views(menu).filterIsInstance<RadioButton>().filter { it.tag is WirelessHotspotMode }.toList()
+-        assertEquals(listOf(WirelessHotspotMode.MANUAL, WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.EXISTING_WIFI),
++        assertEquals(listOf(WirelessHotspotMode.AUTOMATIC, WirelessHotspotMode.MANUAL,
++            WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.EXISTING_WIFI),
+             modes.map { it.tag })
+         assertTrue(modes.single { it.tag == WirelessHotspotMode.WIFI_P2P }.isChecked)
+         assertFalse(views(menu).filterIsInstance<TextView>().any { it.text.contains("LocalOnlyHotspot") })
+diff --git a/common/src/test/java/com/shilapi/xcertplay/HotspotModeMigrationTest.kt b/common/src/test/java/com/shilapi/xcertplay/HotspotModeMigrationTest.kt
+index 27433df..47d0e5e 100644
+--- a/common/src/test/java/com/shilapi/xcertplay/HotspotModeMigrationTest.kt
++++ b/common/src/test/java/com/shilapi/xcertplay/HotspotModeMigrationTest.kt
+@@ -19,15 +19,15 @@ class HotspotModeMigrationTest {
+         prefs.edit().putString("wireless_hotspot_mode", "LOCAL_ONLY_HOTSPOT").apply()
+         AirPlayPersistence.saveManualHotspotSsid(context, "Test car")
+         AirPlayPersistence.saveManualHotspotPassphrase(context, "test-password")
+-        assertEquals(WirelessHotspotMode.MANUAL, AirPlayPersistence.loadWirelessHotspotMode(context))
+-        assertEquals("MANUAL", prefs.getString("wireless_hotspot_mode", null))
++        assertEquals(WirelessHotspotMode.AUTOMATIC, AirPlayPersistence.loadWirelessHotspotMode(context))
++        assertEquals("AUTOMATIC", prefs.getString("wireless_hotspot_mode", null))
+         assertEquals("Test car", AirPlayPersistence.loadManualHotspotSsid(context))
+         assertEquals("test-password", AirPlayPersistence.loadManualHotspotPassphrase(context))
+     }
+ 
+-    @Test fun freshInstallUsesBuiltInHotspot() {
++    @Test fun freshInstallUsesAutomaticConnection() {
+         prefs.edit().clear().apply()
+-        assertEquals(WirelessHotspotMode.MANUAL, AirPlayPersistence.loadWirelessHotspotMode(context))
++        assertEquals(WirelessHotspotMode.AUTOMATIC, AirPlayPersistence.loadWirelessHotspotMode(context))
+     }
+ 
+     @Test fun existingWifiDirectSelectionIsPreserved() {
+diff --git a/common/src/test/java/com/shilapi/xcertplay/settings/SettingsWidgetsTest.kt b/common/src/test/java/com/shilapi/xcertplay/settings/SettingsWidgetsTest.kt
+index f610fad..3d28793 100644
+--- a/common/src/test/java/com/shilapi/xcertplay/settings/SettingsWidgetsTest.kt
++++ b/common/src/test/java/com/shilapi/xcertplay/settings/SettingsWidgetsTest.kt
+@@ -143,7 +143,8 @@ class SettingsWidgetsTest {
+         val row = ConnectionSettingsSection.createHotspotModeChoice(context, WirelessHotspotMode.MANUAL,
+             onSelected = {})
+         val options = views(row.container).filterIsInstance<RadioButton>().toList()
+-        assertEquals(listOf(WirelessHotspotMode.MANUAL, WirelessHotspotMode.EXISTING_WIFI), options.map { it.tag })
++        assertEquals(listOf(WirelessHotspotMode.AUTOMATIC, WirelessHotspotMode.MANUAL,
++            WirelessHotspotMode.EXISTING_WIFI), options.map { it.tag })
+         assertEquals(WirelessHotspotMode.MANUAL, options.first { it.isChecked }.tag)
+     }
+ 
+@@ -151,9 +152,10 @@ class SettingsWidgetsTest {
+         val row = ConnectionSettingsSection.createHotspotModeChoice(context, WirelessHotspotMode.WIFI_P2P,
+             onSelected = {})
+         val options = views(row.container).filterIsInstance<RadioButton>().toList()
+-        assertEquals(listOf(WirelessHotspotMode.MANUAL, WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.EXISTING_WIFI),
++        assertEquals(listOf(WirelessHotspotMode.AUTOMATIC, WirelessHotspotMode.MANUAL,
++            WirelessHotspotMode.WIFI_P2P, WirelessHotspotMode.EXISTING_WIFI),
+             options.map { it.tag })
+-        assertEquals("Built-in car hotspot (recommended)", options.first().text.toString())
++        assertEquals("Automatic connection", options.first().text.toString())
+         assertEquals(WirelessHotspotMode.WIFI_P2P, options.first { it.isChecked }.tag)
+     }
+ 
+diff --git a/docs/BOYUE-L-PORT.md b/docs/BOYUE-L-PORT.md
+new file mode 100644
+index 0000000..a118504
+--- /dev/null
++++ b/docs/BOYUE-L-PORT.md
+@@ -0,0 +1,40 @@
++# DiPlay 0.2.23 — 2023 吉利博越 L（FX11）移植说明
++
++本分支以上游 `v0.2.23`（versionCode 42）为基线，针对 2023 款吉利博越 L（银河 OS 2.5.0、Android 11、FX11、13.2 英寸竖屏、arm64-v8a）做以下增量适配：
++
++- 应用 ID：`com.shihab.diplay.geely23`，版本：`0.2.23-geely.2`（versionCode 44）。
++- 自动无线热点模式（默认），可在设置中切换回车载热点 / Wi-Fi Direct / 已有 Wi-Fi。
++- 读取吉利原厂 `/vendor/etc/carplay` 配置：OEM/车型显示、原厂音频用途、麦克风源。
++- OneOS 方向盘按键输入通道（`com.geely.service.oneosapi`）；仅在适用的 FX11/KX11/G636 车型上启用，其他车型继续使用上游的 `com.geely.inputservice`。
++- 原厂音频路由默认、导航音频焦点支持、吉利音频用途覆盖。
++- 软件 Opus 解码回退（Concentus），用于 Android 11 车机上 MediaCodec 无法解码 Opus 的情况。
++- 不包含旧 CoderLin99 0.2.12 fork 的 HUD 投射、副屏探测、方向盘学习 UI、离线 GitHub 诊断页。
++
++## geely.2：实车反馈的两个问题
++
++- **无线 CarPlay 音乐自动暂停**：旧 CoderLin99 0.2.12 fork 在吉利原厂 CarPlay 车机上把媒体键会话的独立音频焦点关掉，由音频 sink 作为唯一的焦点持有者；0.2.23 移植版恢复成上游默认后会多申请一次焦点。在吉利的原车蓝牙音乐链路存在时，这会触发暂停（上游 #1384 的现象）。`loadDisableMediaKeyAudioFocus` 现在对检测到的吉利原厂 CarPlay 车机默认返回 true；用户明确保存过的设置仍然优先。该选择不影响方向盘上的播放/暂停键，因为这些键由 OneOS/原厂输入服务直接转发给 CarPlay。
++- **仪表盘（第二屏）无法显示 CarPlay 地图**：0.2.23 上游的吉利仪表地图通道只识别 `msmnile_gvmq / geely_fx11 / CS11_A4` 且为 1920x720 的主机。博越 L（FX11，银河 NOS，Android 11）的仪表是 1920x532（Display 4 优先、Display 3 备选），要用原厂 ECARX 三屏功能 `0x20320500`（GLOBAL=1）或 VHAL 属性 `0x21408636=3` 把仪表源切到 Android。本版加入这条 FX11 通道：`Fx11ClusterDisplay` 识别 1920x532 显示器，`Fx11ClusterProjection` 在后台调用 ECARX/VHAL、回读确认并写入恢复标记；CarPlay 通过 1920x532 的第二路流显示在仪表上。任何失败、退出或下次冷启动都会尝试恢复原厂仪表，设置中另有“恢复原厂仪表”按钮。
++- **限制**：FX11 通道使用车机厂商接口，属于实验性方案；不能替代原厂仪表的安全信息和告警。务必在停车时开启，出现黑屏、错位、遮挡或仪表不恢复时立即关闭开关并点“恢复原厂仪表”，必要时重启车机。该实现依据社区 `limrbrown74-lab/cluster-projector` 在同款博越 L 上的测量与 MIT 许可代码，尚未在 2023 款 / 银河 OS 2.5.0 实车验证。若诊断报告显示仪表尺寸不是 1920x532，或 ECARX 与 VHAL 两条通道都不可用，请不要继续尝试。
++
++## 构建
++
++- 需要 JDK 25、Gradle 9.5.0、Android SDK Platform 37.0、Build-Tools 36.0.0。
++- 原生库取自官方 0.2.23 APK 的 `arm64-v8a` 文件，放在 `shared/src/main/jniLibs/arm64-v8a`；因此不需要 NDK。
++- 独立车机包需要运行身份（本地/CI 明确提供，不进入源码）：
++
++```bash
++export DIPLAY_AUTH_ASSETS_DIR=/path/to/runtime-assets   # 含 offline-mfi/identity.pk8 与 certificate.p7b
++export ANDROID_KEYSTORE_PATH=/path/to/your-release.jks
++export ANDROID_KEYSTORE_PASSWORD=...
++export ANDROID_KEY_ALIAS=...
++export ANDROID_KEY_PASSWORD=...
++./gradlew :mobile:assembleRelease
++```
++
++- 普通源码构建和 CI 不应携带身份文件；请勿把 `runtime-assets/`、签名密钥或密码提交到仓库。
++- 运行身份来自上游 0.2.23 的公共 preview APK，是实验性、非 Apple MFi 认证的身份，只适合个人测试。
++
++## 限制
++
++- 模板/车型匹配在未安装的车机上无法验证；实车可能出现不同的音频路由或按键差异。
++- 本分支未包含自动化实车测试。
+diff --git a/docs/THIRD_PARTY_NOTICES.md b/docs/THIRD_PARTY_NOTICES.md
+index 5f08b1d..8a88358 100644
+--- a/docs/THIRD_PARTY_NOTICES.md
++++ b/docs/THIRD_PARTY_NOTICES.md
+@@ -53,3 +53,29 @@ The static site layout, CSS and generator adapt DiAuto (AGPL-3.0). The AGPL lice
+ Required Notice: Copyright AndyShaman (https://github.com/AndyShaman/BYDMate)
+ 
+ The maneuver PNGs under `shared/src/main/assets/byd-hud-icons` were imported from BYDMate. Its PolyForm Noncommercial 1.0.0 terms and required notice are included alongside the assets. These files are separate from the project code license; upstream describes them as donor assets and their original provenance is not independently established. The validated DiLink5.1 windshield path uses factory turn codes rather than these images.
++
++## Geely FX11 instrument switch reference
++
++The ECARX XUI/VHAL instrument-source switch and the FX11 1920x532 display measurements used by
++`Fx11ClusterDisplay.kt` and `Fx11ClusterProjection.kt` are adapted from
++[limrbrown74-lab/cluster-projector](https://github.com/limrbrown74-lab/cluster-projector), which is
++licensed under the MIT License:
++
++> MIT License
++>
++> Copyright (c) 2026 Cluster Projector Contributors
++>
++> Permission is hereby granted, free of charge, to any person obtaining a copy of this software
++> and associated documentation files (the "Software"), to deal in the Software without restriction,
++> including without limitation the rights to use, copy, modify, merge, publish, distribute,
++> sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
++> furnished to do so, subject to the following conditions:
++>
++> The above copyright notice and this permission notice shall be included in all copies or
++> substantial portions of the Software.
++>
++> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
++> NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
++> DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+diff --git a/mobile/build.gradle.kts b/mobile/build.gradle.kts
+index 4822d38..19502c4 100644
+--- a/mobile/build.gradle.kts
++++ b/mobile/build.gradle.kts
+@@ -14,11 +14,11 @@ android {
+     }
+ 
+     defaultConfig {
+-        applicationId = "com.shihab.diplay"
++        applicationId = "com.shihab.diplay.geely23"
+         minSdk = 24
+         targetSdk = 37
+-        versionCode = 42
+-        versionName = "0.2.23"
++        versionCode = 44
++        versionName = "0.2.23-geely.2"
+ 
+     }
+ 
+diff --git a/mobile/src/main/res/values-zh-rCN/strings.xml b/mobile/src/main/res/values-zh-rCN/strings.xml
+new file mode 100644
+index 0000000..2aef57d
+--- /dev/null
++++ b/mobile/src/main/res/values-zh-rCN/strings.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="app_name">DiPlay 博越L</string>
++</resources>
+diff --git a/mobile/src/main/res/values/strings.xml b/mobile/src/main/res/values/strings.xml
+index 401758e..9148ff6 100644
+--- a/mobile/src/main/res/values/strings.xml
++++ b/mobile/src/main/res/values/strings.xml
+@@ -1,3 +1,3 @@
+ <resources>
+-    <string name="app_name">DiPlay</string>
++    <string name="app_name">DiPlay Boyue L</string>
+ </resources>
+diff --git a/shared/build.gradle b/shared/build.gradle
+index 102cb2c..7253c3e 100644
+--- a/shared/build.gradle
++++ b/shared/build.gradle
+@@ -8,23 +8,19 @@ android {
+     defaultConfig {
+         minSdk = 24
+         consumerProguardFiles 'ambient-consumer-rules.pro'
+-
++        // Only the arm64-v8a target is packaged; the JNI libraries are prebuilt from upstream.
+         ndk {
+-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
++            abiFilters 'arm64-v8a'
+         }
+ 
+-        externalNativeBuild {
+-            ndkBuild {
+-                arguments 'APP_PLATFORM=android-24'
+-            }
+-        }
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+     }
+-    ndkVersion = '28.2.13676358'
+-    externalNativeBuild {
+-        ndkBuild {
+-            path = file('src/main/jni/Android.mk')
++    // Native libraries are taken from the upstream 0.2.23 release for arm64-v8a.
++    // The matching C sources remain in src/main/jni for reference.
++    sourceSets {
++        main {
++            jniLibs.srcDirs = ['src/main/jniLibs']
+         }
+     }
+     buildFeatures {
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/media/AndroidMediaSink.kt b/shared/src/main/java/com/shilapi/xcertplay/media/AndroidMediaSink.kt
+index 8e48791..a40b215 100644
+--- a/shared/src/main/java/com/shilapi/xcertplay/media/AndroidMediaSink.kt
++++ b/shared/src/main/java/com/shilapi/xcertplay/media/AndroidMediaSink.kt
+@@ -20,6 +20,7 @@ import com.shilapi.xcertplay.airplay.AudioFormat
+ import com.shilapi.xcertplay.airplay.AudioStreamId
+ import com.shilapi.xcertplay.airplay.MediaSink
+ import com.shilapi.xcertplay.telecom.PhoneAudioRoute
++import com.shilapi.xcertplay.vehicle.GeelyFactoryCarPlay
+ import com.shilapi.xcertplay.airplay.MicrophoneConfig
+ import com.shilapi.xcertplay.airplay.VideoCodec
+ import com.shilapi.xcertplay.airplay.toHexString
+@@ -47,6 +48,8 @@ internal class AudioFocusCoordinator(
+     private val report: (String) -> Unit = {},
+     /** A change Android sent to this coordinator's own music request, outside its monitor; not external changes. */
+     private val onMediaFocusChange: (Int) -> Unit = {},
++    /** The factory Geely profile asks for transient focus on guidance when no other CarPlay audio is active. */
++    private val factoryRouting: Boolean = false,
+ ) {
+     private data class Entry(val channel: AudioChannel, val attributes: AudioAttributes, var appliedVolume: Float = FULL_VOLUME)
+ 
+@@ -99,7 +102,7 @@ internal class AudioFocusCoordinator(
+ 
+     @Synchronized
+     fun acquire(track: AudioTrack, channel: AudioChannel, attributes: AudioAttributes) {
+-        if (closed || !enabled || manager == null || channel == AudioChannel.NAVIGATION) return
++        if (closed || !enabled || manager == null || (channel == AudioChannel.NAVIGATION && !factoryRouting)) return
+         active[track] = Entry(channel, attributes)
+         refreshRequest()
+         applyMediaVolume(track, active.getValue(track))
+@@ -152,7 +155,7 @@ internal class AudioFocusCoordinator(
+             AudioChannel.MEDIA -> AudioManager.AUDIOFOCUS_GAIN
+             AudioChannel.PHONE -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+             AudioChannel.ASSISTANT -> AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+-            AudioChannel.NAVIGATION -> return
++            AudioChannel.NAVIGATION -> if (factoryRouting) AudioManager.AUDIOFOCUS_GAIN_TRANSIENT else return
+         }
+         listenerGeneration = focusGeneration
+         currentListener = listenerFor(focusGeneration)
+@@ -251,10 +254,13 @@ class AndroidMediaSink(
+     private val videoLifecycleGuardEnabled: Boolean = false,
+     /** On a decoder thread: the first frame a stream's own decoder shows (never a mirror's), with its output token. */
+     private val onScreenFirstFrame: (Int, Any) -> Unit = { _, _ -> },
++    /** True for wireless CarPlay; selects the factory wireless microphone source on Geely head units. */
++    private val wirelessAudio: Boolean = false,
+ ) : MediaSink {
+     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
+     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
+     private val appContext = context?.applicationContext
++    private val factoryAudio = appContext?.let(GeelyFactoryCarPlay::load)
+     private val ambientSinkToken = AmbientMusicController.openSink(appContext, onAudioDiagnostic)
+     private val audioManager = appContext?.getSystemService(AudioManager::class.java)
+     private val audioFocusCoordinator = AudioFocusCoordinator(
+@@ -263,6 +269,7 @@ class AndroidMediaSink(
+         audioFocusAutoYield,
+         onAudioDiagnostic,
+         onMediaFocusChange = ::onMediaFocusChange,
++        factoryRouting = factoryAudio != null,
+     )
+ 
+     private val navigationPromptFocus = NavigationPromptFocus(
+@@ -654,7 +661,8 @@ class AndroidMediaSink(
+                     speakerphoneCall = speakerphoneCall,
+                     leaveCommunicationMode = { stillRecording -> leaveCommunicationMode(id, stillRecording) },
+                     echoReference = if (config.audioType == TELEPHONY_AUDIO_TYPE) callEchoReferences[id] else null,
+-                    audioManager = audioManager)
++                    audioManager = audioManager,
++                    factorySource = factoryAudio?.microphoneSource(config.audioType, config.sampleRate, wirelessAudio))
+             }
+             if (!uplink.start()) {
+                 microphoneUplinks.remove(id, uplink)
+@@ -924,6 +932,7 @@ class AndroidMediaSink(
+             speakerphoneCall = format.audioType == "telephony" && callPlaysAsMedia(),
+             echoReference = echoReference,
+             voiceFilter = callVoiceFilter && format.audioType == TELEPHONY_AUDIO_TYPE,
++            factoryAudio = factoryAudio,
+         ).also {
+             if (format.audioType == TELEPHONY_AUDIO_TYPE) it.callBufferMillis = callBufferMillis
+             it.readMusicVolume = ::readMusicVolume
+@@ -2040,6 +2049,7 @@ private class AudioRenderer(
+     /** Receives the played call audio so the call microphone can cancel its echo. */
+     private val echoReference: EchoReference? = null,
+     voiceFilter: Boolean = false,
++    private val factoryAudio: GeelyFactoryCarPlay? = null,
+ ) : Closeable {
+     private data class AudioPacket(val rtp: ByteArray, val sample: Int, val arrivedNs: Long) {
+         /** Packets Wi-Fi lost right before this one, by sequence number. */
+@@ -2079,6 +2089,7 @@ private class AudioRenderer(
+     private var droppedPacketsLogged = false
+     private var firstAacPayloadLogged = false
+     private var firstOpusShortPacketLogged = false
++    private var softwareOpusDecoder: SoftwareOpusDecoder? = null
+     private var firstInputQueuedLogged = false
+     private var inputQueued = 0
+     private var inputDropped = 0
+@@ -2240,7 +2251,11 @@ private class AudioRenderer(
+                 "mediaChannel=$mediaChannel navigationChannel=$navigationChannel focus=$audioFocusEnabled") }
+             when (format.codec) {
+                 AudioCodecKind.AAC_LC -> configureCodec(MediaFormat.MIMETYPE_AUDIO_AAC)
+-                AudioCodecKind.OPUS -> configureCodec(MediaFormat.MIMETYPE_AUDIO_OPUS)
++                AudioCodecKind.OPUS -> {
++                    val decoder = SoftwareOpusDecoder(format.sampleRate, format.channels)
++                    softwareOpusDecoder = decoder
++                    report("Audio: decoder ready audioType=${format.audioType} codec=${format.codec} name=Concentus")
++                }
+                 AudioCodecKind.LPCM -> Unit
+             }
+             createTrack()
+@@ -2519,11 +2534,19 @@ private class AudioRenderer(
+      */
+     private fun streamChannel(): AudioChannel? = if (speakerphoneCall) AudioChannel.PHONE else mappedChannel
+ 
+-    private fun audioAttributesFor(selection: AudioChannelSelection): AudioAttributes =
+-        AudioAttributes.Builder()
+-            .setUsage(usageFor(selection.channel))
+-            .setContentType(contentTypeFor(selection.contentType))
++    private fun audioAttributesFor(selection: AudioChannelSelection): AudioAttributes {
++        val contentType = contentTypeFor(selection.contentType)
++        val usage = usageFor(selection.channel)
++        val built = runCatching {
++            AudioAttributes.Builder().setUsage(usage).setContentType(contentType).build()
++        }.getOrNull()
++        if (built != null && built.usage == usage) return built
++        Log.w(TAG, "Factory audio usage $usage rejected; using Android usage")
++        return AudioAttributes.Builder()
++            .setUsage(standardUsageFor(selection.channel))
++            .setContentType(contentType)
+             .build()
++    }
+ 
+     /**
+      * Shares a sink-level focus request across all active non-navigation renderers.
+@@ -2533,7 +2556,7 @@ private class AudioRenderer(
+     private fun requestAudioFocus() {
+         val channel = streamChannel() ?: return
+         val attributes = trackAttributes ?: return
+-        if (channel == AudioChannel.NAVIGATION) {
++        if (channel == AudioChannel.NAVIGATION && factoryAudio == null) {
+             Log.i(TAG, "audio focus skipped channel=NAVIGATION; overlays without ducking")
+             return
+         }
+@@ -2572,7 +2595,23 @@ private class AudioRenderer(
+         return byteArrayOf((value ushr 8).toByte(), value.toByte())
+     }
+ 
+-    private fun usageFor(channel: AudioChannel): Int = when (channel) {
++    private fun usageFor(channel: AudioChannel): Int {
++        val alert = factoryAudio != null && format.audioType.equals("alert", true)
++        val kind = when (channel) {
++            AudioChannel.MEDIA -> "MEDIA"
++            AudioChannel.PHONE -> "PHONE"
++            AudioChannel.ASSISTANT -> "SIRI"
++            AudioChannel.NAVIGATION -> if (alert) "RING" else "GUIDANCE"
++        }
++        val fallback = if (kind == "RING") {
++            AudioAttributes.USAGE_NOTIFICATION_RINGTONE
++        } else {
++            standardUsageFor(channel)
++        }
++        return factoryAudio?.audioUsage(kind, fallback) ?: fallback
++    }
++
++    private fun standardUsageFor(channel: AudioChannel): Int = when (channel) {
+         AudioChannel.MEDIA -> AudioAttributes.USAGE_MEDIA
+         AudioChannel.PHONE -> AudioAttributes.USAGE_VOICE_COMMUNICATION
+         // Android 7.x has no assistant usage and would record the track as an unknown usage.
+@@ -2664,7 +2703,27 @@ private class AudioRenderer(
+                     }
+                     return
+                 }
+-                feedCodec(accessUnit, timestampUs)
++                val decoder = softwareOpusDecoder ?: run {
++                    decoderUnavailablePackets++
++                    return
++                }
++                try {
++                    val decodedBytes = decoder.decode(accessUnit)
++                    inputQueued++
++                    outputBuffers++
++                    if (!firstInputQueuedLogged) {
++                        firstInputQueuedLogged = true
++                        Log.i(TAG, "audio software Opus first input bytes=${accessUnit.size} decodedBytes=$decodedBytes")
++                    }
++                    if (decodedBytes > 0) writePcm(decoder.pcm, 0, decodedBytes)
++                } catch (error: Exception) {
++                    inputDropped++
++                    if (inputDropped <= 3) {
++                        Log.w(TAG, "audio software Opus decode failed bytes=${accessUnit.size}", error)
++                        report("Audio: software Opus decode failed audioType=${format.audioType} " +
++                            "error=${error.javaClass.simpleName}")
++                    }
++                }
+             }
+         }
+     }
+@@ -3227,6 +3286,7 @@ private class AudioRenderer(
+ 
+     @Synchronized
+     private fun release() {
++        softwareOpusDecoder = null
+         NavigationPlayback.close(navigationPlaybackToken)
+         AmbientMusicController.closeRenderer(ambientRendererToken)
+         abandonAudioFocus()
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/media/MicrophoneUplink.kt b/shared/src/main/java/com/shilapi/xcertplay/media/MicrophoneUplink.kt
+index e26168f..cf956c8 100644
+--- a/shared/src/main/java/com/shilapi/xcertplay/media/MicrophoneUplink.kt
++++ b/shared/src/main/java/com/shilapi/xcertplay/media/MicrophoneUplink.kt
+@@ -63,6 +63,8 @@ internal class MicrophoneUplink(
+      * back in normal mode; see [nextCaptureStep].
+      */
+     private val leaveCommunicationMode: (stillRecording: () -> Boolean) -> Boolean = { false },
++    /** A factory CarPlay configuration can name the head unit's own microphone source. */
++    private val factorySource: Int? = null,
+ ) : Closeable {
+     private val running = AtomicBoolean(false)
+     /** The stream ended, so a start that comes late must not record: nothing would stop it again (#1442). */
+@@ -163,9 +165,19 @@ internal class MicrophoneUplink(
+         }
+         this.channelMask = channelMask
+         this.bufferSize = maxOf(minBuffer * 2, config.frameBytes * 4)
+-        this.source = source
++        val preferred = factorySource ?: source
++        this.source = preferred
++        if (factorySource != null) stats.useSource(preferred)
+         // Some head units throw on VOICE_RECOGNITION at build(); VOICE_COMMUNICATION works there.
+-        val nextRecorder = createRecorder(source)
++        val nextRecorder = createRecorder(preferred)
++            ?: if (factorySource != null && preferred != source) {
++                // The factory profile's source is unavailable; use DiPlay's normal source choice.
++                this.source = source
++                stats.useSource(source)
++                createRecorder(source)
++            } else {
++                null
++            }
+             ?: if (source == MediaRecorder.AudioSource.VOICE_RECOGNITION) {
+                 recognitionRejected = true
+                 this.source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/media/SoftwareOpusDecoder.kt b/shared/src/main/java/com/shilapi/xcertplay/media/SoftwareOpusDecoder.kt
+new file mode 100644
+index 0000000..00a9644
+--- /dev/null
++++ b/shared/src/main/java/com/shilapi/xcertplay/media/SoftwareOpusDecoder.kt
+@@ -0,0 +1,34 @@
++package com.shilapi.xcertplay.media
++
++import org.concentus.OpusDecoder
++
++/** Platform-independent Opus decoder for head units whose Android codec list omits Opus. */
++internal class SoftwareOpusDecoder(sampleRate: Int, private val channels: Int) {
++    private val decoder = OpusDecoder(sampleRate, channels)
++    private val samples = ShortArray(MAX_FRAME_SAMPLES * channels)
++    val pcm = ByteArray(samples.size * 2)
++
++    /** Decodes one raw Opus access unit and returns the number of valid bytes in [pcm]. */
++    fun decode(packet: ByteArray): Int {
++        val decodedSamples = decoder.decode(
++            packet,
++            0,
++            packet.size,
++            samples,
++            0,
++            MAX_FRAME_SAMPLES,
++            false,
++        )
++        val sampleCount = decodedSamples * channels
++        for (index in 0 until sampleCount) {
++            val value = samples[index].toInt()
++            pcm[index * 2] = value.toByte()
++            pcm[index * 2 + 1] = (value shr 8).toByte()
++        }
++        return sampleCount * 2
++    }
++
++    private companion object {
++        const val MAX_FRAME_SAMPLES = 5_760
++    }
++}
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/network/AutomaticHotspotManager.kt b/shared/src/main/java/com/shilapi/xcertplay/network/AutomaticHotspotManager.kt
+new file mode 100644
+index 0000000..87e3cbf
+--- /dev/null
++++ b/shared/src/main/java/com/shilapi/xcertplay/network/AutomaticHotspotManager.kt
+@@ -0,0 +1,165 @@
++package com.shilapi.xcertplay.network
++
++import android.content.Context
++import android.os.Build
++import android.os.Looper
++import com.shilapi.xcertplay.orchestration.ManualHotspotBand
++import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
++import java.io.IOException
++import java.util.concurrent.TimeUnit
++
++/** Selects and remembers the first wireless link that the current head unit can provide. */
++class AutomaticHotspotManager(
++    context: Context,
++    private val manualSsid: String?,
++    private val manualPassphrase: String?,
++    private val manualBand: ManualHotspotBand,
++    private val manualChannel: Int,
++    private val manualSecurity: ManualHotspotSecurity,
++    private val wifiP2pPreferredChannel: Int,
++    private val onDiagnostic: (String) -> Unit = {},
++) : WirelessHotspotManager {
++    private val appContext = context.applicationContext
++    private val preferences = appContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
++    private val lock = Any()
++
++    @Volatile
++    private var activeManager: WirelessHotspotManager? = null
++
++    @Volatile
++    private var activeBackend: WirelessHotspotBackend? = null
++
++    @Volatile
++    private var closed = false
++
++    override fun start(timeoutMillis: Long): WirelessHotspotInfo {
++        check(Looper.myLooper() != Looper.getMainLooper()) {
++            "AutomaticHotspotManager.start must not run on the main thread"
++        }
++        require(timeoutMillis > 0) { "timeoutMillis must be positive" }
++        synchronized(lock) {
++            check(!closed) { "AutomaticHotspotManager is closed" }
++            check(activeManager == null) { "An automatic hotspot is already starting or active" }
++        }
++
++        val attempts = buildAttempts()
++        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
++        attempts.forEachIndexed { index, attempt ->
++            val remainingMillis = remainingMillis(deadline)
++            if (remainingMillis <= 0) return@forEachIndexed
++            val attemptMillis = if (index == attempts.lastIndex) {
++                remainingMillis
++            } else {
++                minOf(remainingMillis, attempt.maximumMillis)
++            }
++            val manager = try {
++                attempt.create()
++            } catch (error: Exception) {
++                val reason = error.message ?: error.javaClass.simpleName
++                onDiagnostic("Automatic hotspot backend=${attempt.backend.label} unavailable reason=$reason")
++                return@forEachIndexed
++            }
++            synchronized(lock) {
++                if (closed) {
++                    runCatching { manager.close() }
++                    throw IOException("Automatic hotspot selection was cancelled")
++                }
++                activeManager = manager
++                activeBackend = attempt.backend
++            }
++            onDiagnostic("Automatic hotspot trying backend=${attempt.backend.label}")
++            try {
++                return manager.start(attemptMillis).also {
++                    onDiagnostic("Automatic hotspot selected backend=${it.backend.label}")
++                }
++            } catch (error: Exception) {
++                val reason = error.message ?: error.javaClass.simpleName
++                onDiagnostic("Automatic hotspot backend=${attempt.backend.label} unavailable reason=$reason")
++                synchronized(lock) {
++                    if (activeManager === manager) {
++                        activeManager = null
++                        activeBackend = null
++                    }
++                }
++                runCatching { manager.close() }
++                if (closed) throw IOException("Automatic hotspot selection was cancelled", error)
++            }
++        }
++        throw IOException("Could not prepare a wireless connection. Check that Wi-Fi is available and try again.")
++    }
++
++    override fun onCarPlayConfirmed() {
++        val manager = activeManager ?: return
++        manager.onCarPlayConfirmed()
++        activeBackend?.let { backend ->
++            preferences.edit().putString(KEY_LAST_BACKEND, backend.name).apply()
++        }
++    }
++
++    override fun validateReady() {
++        activeManager?.validateReady()
++    }
++
++    override fun connectionDiagnosticSnapshot(): String =
++        activeManager?.connectionDiagnosticSnapshot() ?: "automaticBackend=unavailable association=unknown"
++
++    override fun close() {
++        val manager = synchronized(lock) {
++            if (closed) return
++            closed = true
++            activeManager.also {
++                activeManager = null
++                activeBackend = null
++            }
++        }
++        manager?.close()
++    }
++
++    private fun buildAttempts(): List<Attempt> {
++        val manual = Attempt(WirelessHotspotBackend.MANUAL_HOTSPOT, MANUAL_PROBE_MILLIS) {
++            ManualHotspotManager(
++                context = appContext,
++                ssid = manualSsid,
++                passphrase = manualPassphrase,
++                band = manualBand,
++                channel = manualChannel,
++                security = manualSecurity,
++                preferSystemConfiguration = true,
++                onDiagnostic = onDiagnostic,
++                isCancelled = { closed },
++            )
++        }
++        val local = Attempt(WirelessHotspotBackend.LOCAL_ONLY_HOTSPOT, LOCAL_HOTSPOT_MILLIS) {
++            LocalOnlyHotspotManager(appContext, onDiagnostic)
++        }
++        val generated = mutableListOf(local)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            generated += Attempt(WirelessHotspotBackend.WIFI_P2P, WIFI_P2P_MILLIS) {
++                WifiP2pGroupManager(appContext, onDiagnostic, wifiP2pPreferredChannel)
++            }
++        }
++        val remembered = preferences.getString(KEY_LAST_BACKEND, null)
++            ?.let { name -> WirelessHotspotBackend.entries.firstOrNull { it.name == name } }
++        if (remembered != null && remembered != WirelessHotspotBackend.MANUAL_HOTSPOT) {
++            generated.sortByDescending { it.backend == remembered }
++        }
++        return listOf(manual) + generated
++    }
++
++    private fun remainingMillis(deadlineNanos: Long): Long =
++        TimeUnit.NANOSECONDS.toMillis((deadlineNanos - System.nanoTime()).coerceAtLeast(0L))
++
++    private data class Attempt(
++        val backend: WirelessHotspotBackend,
++        val maximumMillis: Long,
++        val create: () -> WirelessHotspotManager,
++    )
++
++    private companion object {
++        const val PREFERENCES = "carplay_automatic_hotspot"
++        const val KEY_LAST_BACKEND = "last_confirmed_backend"
++        const val MANUAL_PROBE_MILLIS = 4_000L
++        const val LOCAL_HOTSPOT_MILLIS = 35_000L
++        const val WIFI_P2P_MILLIS = 20_000L
++    }
++}
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/network/ManualHotspotManager.kt b/shared/src/main/java/com/shilapi/xcertplay/network/ManualHotspotManager.kt
+index 0e8dcaf..def0c38 100644
+--- a/shared/src/main/java/com/shilapi/xcertplay/network/ManualHotspotManager.kt
++++ b/shared/src/main/java/com/shilapi/xcertplay/network/ManualHotspotManager.kt
+@@ -35,14 +35,15 @@ import java.util.Collections
+  */
+ class ManualHotspotManager(
+     context: Context,
+-    ssid: String,
+-    passphrase: String,
++    ssid: String?,
++    passphrase: String?,
+     band: ManualHotspotBand,
+     channel: Int,
+     security: ManualHotspotSecurity,
+     private val onDiagnostic: (String) -> Unit = {},
+     private val isCancelled: () -> Boolean = { false },
+     private val preferredInterface: String? = null,
++    private val preferSystemConfiguration: Boolean = false,
+ ) : WirelessHotspotManager {
+     private val appContext = context.applicationContext
+     private val interfaces = ManualHotspotInterfaces(appContext, onDiagnostic, preferredInterface)
+@@ -51,8 +52,8 @@ class ManualHotspotManager(
+     private var lastSampleLog = emptyList<String>()
+     // Null when this Android has no Wi-Fi service (#294); see the class comment.
+     private val wifiManager: WifiManager? = appContext.getSystemService(WifiManager::class.java)
+-    private val expectedSsid = ssid
+-    private val passphrase = passphrase
++    private val expectedSsid = ssid?.takeIf { it.isNotBlank() }
++    private val passphrase = passphrase.orEmpty()
+     private val expectedBand = band
+     private val expectedChannel = channel
+     private val expectedSecurity = security.toIap2Security()
+@@ -61,18 +62,20 @@ class ManualHotspotManager(
+     private var closed = false
+ 
+     init {
+-        require(expectedSsid.isNotBlank()) { "ssid must not be blank" }
+-        require('\u0000' !in expectedSsid) { "ssid must not contain U+0000" }
+-        require('\u0000' !in passphrase) { "passphrase must not contain U+0000" }
+-        require(passphrase.isEmpty() || passphrase.length in 8..63) {
++        require(preferSystemConfiguration || expectedSsid != null) { "ssid must not be blank" }
++        expectedSsid?.let { require('\u0000' !in it) { "ssid must not contain U+0000" } }
++        require('\u0000' !in this.passphrase) { "passphrase must not contain U+0000" }
++        require(this.passphrase.isEmpty() || this.passphrase.length in 8..63) {
+             "passphrase must be empty or between 8 and 63 characters"
+         }
+         require(channel in 0..196) { "channel must be 0 or in 1..196" }
+-        require(expectedSecurity == Iap2WirelessSecurity.NONE || passphrase.isNotEmpty()) {
+-            "passphrase is required for secured manual hotspots"
+-        }
+-        require(expectedSecurity != Iap2WirelessSecurity.NONE || passphrase.isEmpty()) {
+-            "passphrase must be empty for open manual hotspots"
++        if (!preferSystemConfiguration) {
++            require(expectedSecurity == Iap2WirelessSecurity.NONE || this.passphrase.isNotEmpty()) {
++                "passphrase is required for secured manual hotspots"
++            }
++            require(expectedSecurity != Iap2WirelessSecurity.NONE || this.passphrase.isEmpty()) {
++                "passphrase must be empty for open manual hotspots"
++            }
+         }
+     }
+ 
+@@ -84,9 +87,11 @@ class ManualHotspotManager(
+ 
+         if (wifiManager == null) onDiagnostic(ManualHotspotLines.noWifiService(interfaceEntered = !preferredInterface.isNullOrBlank()))
+         val readConfiguration = readApConfiguration()
+-        val companion = readConfiguration != null &&
+-            isFiveGhzCompanion(apSsid = readConfiguration.ssid, expectedSsid = expectedSsid)
+-        if (readConfiguration != null && readConfiguration.ssid != expectedSsid && !companion) {
++        val expected = expectedSsid
++        val companion = readConfiguration != null && expected != null &&
++            isFiveGhzCompanion(apSsid = readConfiguration.ssid, expectedSsid = expected)
++        if (!preferSystemConfiguration && readConfiguration != null && expected != null &&
++            readConfiguration.ssid != expected && !companion) {
+             throw detailsDiffer(
+                 "Manual hotspot SSID does not match the active local AP configuration: " +
+                     "'${readConfiguration.ssid}'",
+@@ -96,7 +101,25 @@ class ManualHotspotManager(
+         // frequency say nothing about the companion; only its security carries over.
+         val apConfiguration = if (companion) null else readConfiguration
+         if (companion) onDiagnostic("Manual hotspot uses the car's 5 GHz companion network of the configured hotspot")
+-        validateApConfiguration(apConfiguration)
++        if (!preferSystemConfiguration) validateApConfiguration(apConfiguration)
++        val activeSsid = when {
++            companion -> expected!!
++            preferSystemConfiguration && readConfiguration != null -> readConfiguration.ssid
++            expected != null -> expected
++            readConfiguration != null -> readConfiguration.ssid
++            else -> throw WirelessStartupException(
++                WirelessStartupFailure.HOTSPOT_CONFIGURATION,
++                "No car hotspot was found and no SSID was selected",
++            )
++        }
++        val useSystemCredentials = readConfiguration != null && activeSsid == readConfiguration.ssid
++        val security = readConfiguration?.security ?: expectedSecurity
++        val systemPassphrase = readConfiguration?.passphrase?.takeIf { it.length in 8..63 && '\u0000' !in it }
++        val effectivePassphrase = when {
++            security == Iap2WirelessSecurity.NONE -> ""
++            useSystemCredentials && systemPassphrase != null -> systemPassphrase
++            else -> passphrase
++        }
+ 
+         // 只在候选证据变化时记录，避免每 250ms 重复输出。
+         val selected = ManualHotspotReadiness(
+@@ -123,8 +146,8 @@ class ManualHotspotManager(
+             runCatching { network?.hardwareAddress?.toMacAddressString() }.getOrNull()
+                 ?.takeUnless { it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
+                 ?: HotspotInterfaceBssid.read(selected.name))
+-        val connectionFrequency = if (companion) null else frequencyFromConnectionInfo()
+-        val scanFrequency = if (companion) null else frequencyFromScanResult(localInterface)
++        val connectionFrequency = if (companion) null else frequencyFromConnectionInfo(activeSsid)
++        val scanFrequency = if (companion) null else frequencyFromScanResult(localInterface, activeSsid)
+         val channel = observedManualHotspotChannel(
+             apChannel = apConfiguration?.channel ?: 0,
+             connectionFrequencyMHz = connectionFrequency,
+@@ -137,7 +160,6 @@ class ManualHotspotManager(
+             scanFrequency != null -> scanFrequency
+             else -> null
+         }
+-        val security = readConfiguration?.security ?: expectedSecurity
+         // Keep the existing IPv4-first endpoint selection and also publish the selected AP's
+         // scoped IPv6 address, using the same dual-stack policy as existing Wi-Fi connections.
+         val hostAddresses = network?.let {
+@@ -148,7 +170,7 @@ class ManualHotspotManager(
+             "hardwareAddressKnown=${localInterface.hardwareAddress != null} iface=${localInterface.name} " +
+             "family=${if (localInterface.hostAddress is Inet6Address) "IPv6" else "IPv4"} " +
+             "mdnsFamilies=${hostAddresses.joinToString("+") { address -> if (address is Inet6Address) "IPv6" else "IPv4" }}")
+-        if (security != Iap2WirelessSecurity.NONE && passphrase.isEmpty()) {
++        if (security != Iap2WirelessSecurity.NONE && effectivePassphrase.isEmpty()) {
+             throw WirelessStartupException(WirelessStartupFailure.HOTSPOT_CONFIGURATION, "Manual hotspot is secured but no passphrase was provided")
+         }
+ 
+@@ -162,8 +184,8 @@ class ManualHotspotManager(
+         }
+         val observedBandLabel = wifiBandLabel(apConfiguration?.band)
+         return WirelessHotspotInfo(
+-            ssid = expectedSsid,
+-            passphrase = passphrase,
++            ssid = activeSsid,
++            passphrase = effectivePassphrase,
+             security = security,
+             channel = channel,
+             frequencyMHz = frequencyMHz,
+@@ -241,17 +263,17 @@ class ManualHotspotManager(
+         }
+     }
+ 
+-    private fun frequencyFromConnectionInfo(): Int? {
++    private fun frequencyFromConnectionInfo(activeSsid: String): Int? {
+         val connectionInfo = try {
+             wifiManager?.connectionInfo
+         } catch (_: SecurityException) {
+             null
+         } ?: return null
+-        if (unquote(connectionInfo.ssid) != expectedSsid) return null
++        if (unquote(connectionInfo.ssid) != activeSsid) return null
+         return connectionInfo.frequency.takeIf { it > 0 }
+     }
+ 
+-    private fun frequencyFromScanResult(localInterface: LocalHotspotInterface): Int? {
++    private fun frequencyFromScanResult(localInterface: LocalHotspotInterface, activeSsid: String): Int? {
+         val localBssid = localInterface.hardwareAddress ?: return null
+         val scanResults = try {
+             wifiManager?.scanResults ?: return null
+@@ -259,7 +281,7 @@ class ManualHotspotManager(
+             return null
+         }
+         return scanResults.firstOrNull { result ->
+-            result.SSID == expectedSsid &&
++            result.SSID == activeSsid &&
+                 result.BSSID.equals(localBssid, ignoreCase = true) &&
+                 result.frequency > 0
+         }?.frequency
+@@ -304,6 +326,7 @@ class ManualHotspotManager(
+                 channel = channel,
+                 frequencyMHz = wifiChannelToFrequencyMhz(channel, band),
+                 security = mapSoftApSecurity(configuration.securityType),
++                passphrase = configuration.passphrase,
+             )
+         } catch (_: Throwable) {
+             null
+@@ -333,6 +356,7 @@ class ManualHotspotManager(
+                 channel = channel,
+                 frequencyMHz = wifiChannelToFrequencyMhz(channel, band),
+                 security = mapWifiConfigurationSecurity(configuration),
++                passphrase = unquote(configuration.preSharedKey),
+             )
+         } catch (_: Throwable) {
+             null
+@@ -389,6 +413,7 @@ class ManualHotspotManager(
+         val channel: Int,
+         val frequencyMHz: Int?,
+         val security: Iap2WirelessSecurity,
++        val passphrase: String?,
+     )
+ 
+     private class LocalHotspotInterface(
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayController.kt b/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayController.kt
+index 4db9f8d..c034c95 100644
+--- a/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayController.kt
++++ b/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayController.kt
+@@ -50,6 +50,7 @@ import com.shilapi.xcertplay.mfi.LocalMfiAuthenticationClient
+ import com.shilapi.xcertplay.network.CarPlayBonjour
+ import com.shilapi.xcertplay.network.diagnosticSummary
+ import com.shilapi.xcertplay.network.CarPlayVpnService
++import com.shilapi.xcertplay.network.AutomaticHotspotManager
+ import com.shilapi.xcertplay.network.LocalOnlyHotspotManager
+ import com.shilapi.xcertplay.network.ManualHotspotManager
+ import com.shilapi.xcertplay.network.ExistingWifiManager
+@@ -3012,6 +3013,16 @@ class CarPlayController(
+             pastOffReport = state == false
+         }
+         val manager: WirelessHotspotManager = when (hotspotMode) {
++            WirelessHotspotMode.AUTOMATIC -> AutomaticHotspotManager(
++                context = appContext,
++                manualSsid = config.manualHotspotSsid,
++                manualPassphrase = config.manualHotspotPassphrase,
++                manualBand = config.manualHotspotBand,
++                manualChannel = config.manualHotspotChannel,
++                manualSecurity = config.manualHotspotSecurity,
++                wifiP2pPreferredChannel = config.wifiP2pPreferredChannel,
++                onDiagnostic = { debugLog("generation=$generation $it") },
++            )
+             WirelessHotspotMode.WIFI_P2P -> {
+                 if (!wifiDirectSupportLogged) {
+                     wifiDirectSupportLogged = true
+@@ -3068,6 +3079,12 @@ class CarPlayController(
+             if (hotspot === manager) hotspot = null
+             closeBestEffort(hotspotMode.name) { manager.close() }
+             if (isStaleWirelessRun(generation)) throw failure
++            if (hotspotMode == WirelessHotspotMode.AUTOMATIC) {
++                throw IOException(
++                    failure.message ?: "Could not prepare a wireless connection. Check that Wi-Fi is available and try again.",
++                    failure,
++                )
++            }
+             if (pastOffReport && (failure as? WirelessStartupException)?.reason == WirelessStartupFailure.HOTSPOT_NOT_READY &&
+                 com.shilapi.xcertplay.network.CarHotspotSettings.hotspotNeverCameUp(
+                     appContext, com.shilapi.xcertplay.network.CarHotspotStatus.isEnabled(appContext))) {
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayRuntimeConfig.kt b/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayRuntimeConfig.kt
+index 537577f..615c0cc 100644
+--- a/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayRuntimeConfig.kt
++++ b/shared/src/main/java/com/shilapi/xcertplay/orchestration/CarPlayRuntimeConfig.kt
+@@ -19,6 +19,7 @@ enum class MfiTarget {
+ }
+ 
+ enum class WirelessHotspotMode {
++    AUTOMATIC,
+     WIFI_P2P,
+     LOCAL_ONLY_HOTSPOT,
+     MANUAL,
+@@ -57,7 +58,7 @@ class CarPlayRuntimeConfig(
+     val label: String = "xcertplay",
+     val hostName: String = "xcertplay",
+     val transport: CarPlayTransport = CarPlayTransport.WIRED,
+-    val wirelessHotspotMode: WirelessHotspotMode = WirelessHotspotMode.WIFI_P2P,
++    val wirelessHotspotMode: WirelessHotspotMode = WirelessHotspotMode.AUTOMATIC,
+     val manualHotspotSsid: String? = null,
+     val manualHotspotPassphrase: String? = null,
+     val manualHotspotBand: ManualHotspotBand = ManualHotspotBand.AUTO,
+@@ -114,7 +115,10 @@ class CarPlayRuntimeConfig(
+                 "Existing Wi-Fi requires an SSID of at most 32 UTF-8 bytes and an empty (open) or 8–63 character WPA2 password"
+             }
+         }
+-        if (transport == CarPlayTransport.WIRELESS && wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P) {
++        if (transport == CarPlayTransport.WIRELESS &&
++            (wirelessHotspotMode == WirelessHotspotMode.AUTOMATIC ||
++                wirelessHotspotMode == WirelessHotspotMode.WIFI_P2P)
++        ) {
+             require(WifiP2pChannels.isValid(wifiP2pPreferredChannel)) {
+                 "Unsupported Wi-Fi Direct channel: $wifiP2pPreferredChannel"
+             }
+diff --git a/shared/src/main/java/com/shilapi/xcertplay/vehicle/GeelyFactoryCarPlay.kt b/shared/src/main/java/com/shilapi/xcertplay/vehicle/GeelyFactoryCarPlay.kt
+new file mode 100644
+index 0000000..5b43196
+--- /dev/null
++++ b/shared/src/main/java/com/shilapi/xcertplay/vehicle/GeelyFactoryCarPlay.kt
+@@ -0,0 +1,109 @@
++package com.shilapi.xcertplay.vehicle
++
++import android.content.Context
++import android.graphics.BitmapFactory
++import android.media.AudioAttributes
++import android.media.MediaRecorder
++import android.os.Build
++import com.shilapi.xcertplay.airplay.AirPlayIcon
++import org.json.JSONObject
++import java.io.File
++
++/** Public routing and artwork from the installed Geely CarPlay configuration. */
++class GeelyFactoryCarPlay private constructor(private val config: JSONObject?) {
++    val manufacturer: String = config?.optJSONObject("ManufacturerInfo")
++        ?.optString("Manufacturer")?.takeIf { it.isNotBlank() } ?: "Geely"
++    val model: String = config?.optJSONObject("ManufacturerInfo")
++        ?.optString("Model")?.takeIf { it.isNotBlank() } ?: "Geely Design"
++    val iconLabel: String = config?.optJSONObject("OemIconInfo")
++        ?.optString("OemIconLabel")?.takeIf { it.isNotBlank() } ?: "Geely"
++
++    fun icons(): List<AirPlayIcon> = listOf(104, 120, 180, 256).mapNotNull { size ->
++        val name = "icon_${size}x$size.png"
++        val configured = config?.optJSONObject("OemIconInfo")?.optString("icon_${size}x$size")
++        val file = File(configured?.takeIf { it.isNotBlank() } ?: "$DIRECTORY/$name")
++        runCatching {
++            // Only artwork in the factory directory is eligible; never read identity files.
++            if (file.canonicalFile.parentFile != File(DIRECTORY).canonicalFile) return@runCatching null
++            val bytes = readBounded(file, MAX_ICON_BYTES) ?: return@runCatching null
++            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
++            if (bounds.outMimeType != "image/png" || bounds.outWidth != size || bounds.outHeight != size) return@runCatching null
++            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
++            bitmap.recycle()
++            AirPlayIcon(size, size, bytes)
++        }.getOrNull()
++    }
++
++    fun audioUsage(kind: String, fallback: Int): Int {
++        val name = "AUDIO_USAGE_CP_$kind"
++        frameworkValue(AudioAttributes::class.java, name)?.let { return it }
++        val value = config?.optJSONObject("AudioAttrs")?.optJSONObject("AudioUsage")?.optInt(name, -1)
++        // The APK's template maps every usage to MEDIA. Do not turn calls/guidance into music.
++        return value?.takeIf { it > 0 && (kind == "MEDIA" || it != AudioAttributes.USAGE_MEDIA) } ?: fallback
++    }
++
++    fun microphoneSource(audioType: String, sampleRate: Int, wireless: Boolean): Int? {
++        val kind = when (audioType.lowercase()) {
++            "speechrecognition" -> "SIRI"
++            "telephony" -> when {
++                sampleRate <= 8_000 -> "PHONE_NB"
++                sampleRate <= 16_000 -> "PHONE_WB"
++                sampleRate <= 24_000 -> "PHONE_SWB"
++                else -> "PHONE_FB"
++            }
++            "facetime" -> "FACETIME"
++            else -> return null
++        }
++        val name = "AUDIO_SOURCE_${if (wireless) "WIRELESS_" else ""}CP_$kind"
++        return frameworkValue(MediaRecorder.AudioSource::class.java, name)
++            ?: config?.optJSONObject("AudioAttrs")?.optJSONObject("AudioSource")?.optInt(name, -1)
++                ?.takeIf { it > MediaRecorder.AudioSource.MIC }
++    }
++
++    companion object {
++        private const val DIRECTORY = "/vendor/etc/carplay"
++        private const val MAX_ICON_BYTES = 512 * 1024
++        private val factory by lazy {
++            val json = runCatching {
++                readBounded(File("$DIRECTORY/carplay_config.json"), 64 * 1024)
++                    ?.let { bytes ->
++                        val raw = JSONObject(bytes.toString(Charsets.UTF_8))
++                        JSONObject().apply {
++                            // Keep only the public sections used here, never accessory identities.
++                            listOf("ManufacturerInfo", "OemIconInfo", "AudioAttrs").forEach { name ->
++                                raw.optJSONObject(name)?.let { put(name, it) }
++                            }
++                        }
++                    }
++            }.getOrNull()
++            GeelyFactoryCarPlay(json)
++        }
++
++        fun load(context: Context): GeelyFactoryCarPlay? {
++            val identity = "${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL} ${Build.PRODUCT} ${Build.DEVICE}"
++            val modelMatches = Regex("(?i)(?:^|[^a-z0-9])(?:G636|FX11|KX11|E245|Geely)(?:$|[^a-z0-9])").containsMatchIn(identity)
++            val configMatches = factory.config?.optJSONObject("ManufacturerInfo")
++                ?.optString("Manufacturer")?.equals("Geely", true) == true
++            val factoryReceiverInstalled = runCatching {
++                context.packageManager.getApplicationInfo("com.autolink.carplay", 0)
++            }.isSuccess
++            val factoryUiOrServiceInstalled = listOf(
++                "com.autolink.carplay.app",
++                "com.geely.service.oneosapi",
++            ).any { packageName ->
++                runCatching { context.packageManager.getApplicationInfo(packageName, 0) }.isSuccess
++            }
++            val installed = factoryReceiverInstalled && factoryUiOrServiceInstalled
++            return factory.takeIf { modelMatches || configMatches || installed }
++        }
++
++        private fun frameworkValue(type: Class<*>, name: String): Int? =
++            runCatching { type.getField(name).getInt(null) }.getOrNull()?.takeIf { it > 0 }
++
++        private fun readBounded(file: File, limit: Int): ByteArray? =
++            if (file.isFile && file.length() in 1..limit.toLong()) {
++                file.inputStream().use { it.readBytes() }.takeIf { it.size <= limit }
++            } else null
++    }
++}
+diff --git a/shared/src/main/jniLibs/arm64-v8a/liblocal_hotspot_radio.so b/shared/src/main/jniLibs/arm64-v8a/liblocal_hotspot_radio.so
+new file mode 100644
+index 0000000000000000000000000000000000000000..de158766084ad30606e2440e02699e1d263d50a1
+GIT binary patch
+literal 4896
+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
+LeeK$T{h0Y02LN<d
+
+literal 0
+HcmV?d00001
+
+diff --git a/shared/src/main/jniLibs/arm64-v8a/libspeex_echo.so b/shared/src/main/jniLibs/arm64-v8a/libspeex_echo.so
+new file mode 100644
+index 0000000000000000000000000000000000000000..b15ea6a3f919e90186a7b4bf1c2cdf3a569a948d
+GIT binary patch
+literal 56872
+zcmce<3w%`7wfMi!oIGYSNeB`kkT{PdKoVX7Eud0!@(>|Fz!)E;z2-$QAz^?76hTNJ
+zsOVrNNLwpb0*EAmSbVgXwDC^>t60#=m0Ei*m4GP0_y9#s5X|qp&dfl3^?!SR_wyUr
+z>~q$BoVC|pd+oK>eo%eGv`H3CQ-PnZ{#{*uQ_Aosl)fFvA+QO`%D)5E02Kl_h+z1W
+zza6*vD+|O{e?9>R`=7rr+V!Rn8i)fQkaF_P0DM<J-v<J*(tYJ-hWp|`Ig7vC0e`&*
+z{N)1iIzOI)IDlvFdy8gE`~JJ%^H-y0`pe}F^x^UC_z8c;KrG*o-%XU0_Wi3rDR0&x
+z4VB-w;#MD21>(T>q@Ak?f=;?;cIEuC*(!$T%CQrQiT=mGF;|TnKklj@P57TyAoxWS
+zq&siSxkX*Kd;h;D+Mn+Jeb2oWH?Px9S^8Rz{j<8IJy(2BhNvHaU-<*@1wQ}}<^$hX
+zf7lPeKm7st7e4^+OaFae{nr8S`#tT-_<{UAKLAgJu-{kzvLAr2{{i^#egOVc^Sco$
+zsnmz;5!xxg(S$2hglb4IUsZtr8~yN_3LktX<>mJpLGn*qV!o<&U!-FE^@rE{0I7cX
+z`+oRDDabF&7b)GuGeX5Z<^!DZ*Pk88U+;tO^ygpchpV|hK#f0tlfRyq{^Wy4`P+5c
+z4_ANj!K3~8&zt=lp{^e3gSYwN75@BBZT@Ecck?RkO&#Wg2gKNJKRkS+5B`{c05A5}
+zpL&lE-a5b+&-dehq0IO0&#p54-wi+DgU9&sZ}8{8{g4kn*%zrKfBv?;KET_4{D0+#
+zU+ssl_2>VCA7109{{(;iACfNZIwuUkuge#ySkeWaHN*$l>Cd0!$LB+T$3EtVKTI~s
+z|Axnx|6ZFf{x^R;tH=7@pZbw6e#j3$Gt~EP_#$=451;6#bC-WIde0AkYLhRcpM6!X
+zAD@nTAKdD%=huFC;;TNu)wExJ6Z~{I^0NP(dgV964?k0HzN($RNUie26QA+{Hu&N7
+ze)wZA`2ZvQ_59KQ-4XtN5A^RLKfK=Gk5BmP`8R((Pi*!90{H)jAHMr_A3V_SGJ#zF
+zqa%lXZ}KG1Iy1)q?jM<hG}Qw>E>ICUE$`tpOy1>J93h>gt5APqeeae_?~*5sAo5Y#
+zH<+MSF)gOcgET;^398XF>lWRmh1$Yvt*Paysi+}^nl(lRB?U!=qm%^2o4IGY3`*7n
+zWUa``7(yJuK}aA7>!c8b)kcp9PaC!AWa&eDJ}r4{b^B9mO5VNejptr?;<fQ7m#nbF
+zJ^gi`udjRTk)+9AO?>CKe}4a(RmnY;0oOLZT)Jy_%@<p`YQ6{$E-C0-b?x+ZPiO!B
+zKQGii@b%=%6FskA_4%%6w(skj`>yAw^RJq>>ddRxpWD@MSkSy-zxyEg$ZeHhI-X7X
+z;x}arT)&x9MBV2efBDFP7d}&C%Kn)8%!uC?WjtKm_h+Y1zGe&guNIY`U%aF+e@>aF
+zu%c{fiT|~5QOT0BMZ8p&+*ww&sH8H#aM7IkmE|hC@UFuA;`#IPt4hl%3Kx{+FDWjm
+zT(qE~@Sgm6C9}&4^KV{IQnKWR;?nt<g`VP)iVBK)3Kx~#Rgzg*LanN}u%cpqv8s}6
+z`6cAbuUZ5=zs$q;e9#4zB?~I&7nf93eK*Z4QM{<)yIH>%=&O5nN!6mt`S*PHqk)7u
+zl_k=0au=897nhdj&nYac_`hiDOdtBaKUnM|2c($q`7ZL6i#`7rpUe88_6bq*=Lxl!
+z<j<M2$VcSj`Bkc9$%5X<`N&jRQdP1@%`2HFQJ_eGM7=t!xNyOu#g!$hYSHYH%1Sk7
+zL1md|(VRdDGcMz6y+0rfQUq~(!+aF!4Y{*q5e!#VHhXblg_=`V0pArBddl-XC3p9J
+z{U%D6xutg=SaiW+*h<P@HTL^b7F5k1Gfpj-f43il%k|_#&a!#Jl#3V47M`t`f2S%h
+zgB@uVBf(_gOYdVZCzXw*E+3`mRLn2*5m88y?|TiD@mEn*=8?X*1cgb<W|z=6jD!I2
+z(nICtr!rNzsL=C$ZIaf0ADp)K1}~_(C%<am{P~MYRYh6Ryiry2)wC%YnetLBFT}Ge
+z{12D=T>#iSe)~xG%i6&E?r*^hL=f_8`xbn%AAWm(%}m#*M`Uy0x5N*(0QcqarPTC-
+zGnHNXt?314in#P!*9-1P)l7S=7hL3Z;8))ZF0woDYv={<7XT9P>IHZ9g75AH7ds{J
+zYwHE~s}^R`fnIRGs$s(4=mqa>_r2W<K0Hu4aeFVgs~5bZ7u>IEnyF`c!AJGV-_;8q
+z+6%4*_<BS7C7>fnvb7gn=D@%&su$d^ikV3<z2N-=nTcJ!;Pzhdq+W2DX9K^~UU0wa
+zXeLeQ1s@d1Ol<Um2W$dKp4<!WXHB!z%wF(uCdBv8?Y-cBmD)@w=mkexxb!RS1&_D{
+zRcb*mcw#U3l3wsJz2G&y;66pfm$;@ETx`|AZ(T2VWB^F~STA^=Uhw)}aKFlJrZ)6~
+zi|!TpeR$LE>-T>?AuVQPR^C_cL2bYdLfTbVJ%9acho)Ws_^;*nY8tSHcLskUu{oYs
+zop|N3KmM{U?X^RP$TR5rbz|-x>CSf>BpX*<m16ko^T*v%uAX}KjLeMdJTY!?+VU&c
+zp|RHpd~Hkl6>Y?>`#Lq_Y)?<m+l1YY`#Nvh{iGi+n=!d?wrkOR*X**Y;=;<=u0mH}
+zDss)KESy*3O1fwM;!0QHf&~?2#pdMfDywo8Exz;4dt8N{*`w!Iy6&96$hCwCx++=S
+z;wksczuV)wEEMxmJ6x3|3l}qIT<cPkkjxdXB<91CN))PO7ZW5^lzCi3sz$gf$~+~m
+zA+xXLB}|RJrK+T|YBYLOX<^amtog-@=aqOCRgFgVnOjoKL&i_CM&FIjHM+8-qNK2@
+zWaQY?vE#;!9Xob((c-d-*(0k!ytsr43M)%ykFKgL9zCzH%rknfr);!|-|VUdqXW~(
+zsA3hs=`sO|7SEYeQt2w5Us<_$f#@Y^DzCJ}b!&Q-tF#azl$3aA8uThIne8fq9)OF>
+zT?<M)v&%ep@+y;TMaiNPa@}27#zdK0LhC0@%5%-9zIkO!eFUAixM~r#xk~OT@r(*n
+zcNbQAC@)li7-8QcYOiVdo1~SdxR^^_i>nInq%tAwwXU*x&}#v$FlXie$5gF^tU2>9
+z6V%61XvnC>MHT-dZ}~YCQqL)?gkay~Q#Hji((DP7ydGGxYVm>v^D7sX%vMvO3`D=y
+zHLq}qtFmx**^<kN!p&pGtMtW-=8r_9f&=e#EuxeCeg7|Uzc7dB-!8u{3)N8^1qD}O
+z@gk{t&SH<p95?2mslq^5Kw^@qSSF8hO#$n>OA0HiTxE+~cY_UFQCfIciHkussyAPV
+zLZAf&NA->F?{X&&NgZ>wX|>A?By+z`K>bwZs!Z9mY3fP!yjp?fb;SQCM=ex;!$Z`h
+z=Btxxh+3jHs>SLnbuE_JgQ_2%?Eb1p?I&0WiV)<FKOlCipQ>G|EH^jp;|;6Q8dD!n
+zOSJDwyEy%&wBn?{rQQE(N7{~`cBjRz3^Jbn$Zqsk{fxr>gN!J{WqiGSs4=m2gmM2Z
+zV+}|5cw<o2kB!bhWf;$$yU`eDnQmyY`gP*35Ld)GCb?Za2QgW^L>x~1HgPoZhr~%T
+ziO|?AV(}T}5sx4~!z5Bc`~<>#7x7VI@x62qe@NWUq?!eR>X|HSh#zAT+)11otJF#2
+zBQuq{mpQy4SE*Lwoy2btkGKU~P(bdzO{r<bT?M2Qzg<Y(#7BuQ5I?qrxeJ9P>R##~
+zK2SqG;@!32i^4E-4c{W(P5d+B4&v3s8y-~Z1>z@&4-ij&h;I<jBo0TRcw;SXB%b}S
+zQfr74e@;H)_C}>9qCiwM@m=DqX6Qw{;2Fvj*Zh{e@XPL9O5INU#<P5nIOuoKn0Oj-
+z9JKBro<=<4_evEI&;EDXLcEiBCvjkI)0XBc?Oul#8}2k=qH|27o<O?9BM1|Kfu8vj
+zm_ZovEm$5f7qEaHDEUhLuz;>4X^>JS_4)>{Y9e6+LCTxH(5%RU+rzJ%`KV<>&@V!M
+zY5i5$W8uG!dh&|jM2G1GTDY^|_DJ>Sk-xt6x3~ZP&Ofs3CO$_ff3LI=eo|SHGxNS(
+zKJsy24VJax&Y5|aD)>*c2Ixw$7|Nc6_Y9uZ<Ve@#@GD)920a<_8*4$h(>0kg@BG7T
+zKlv_@kH6+GkAL%kodaO{(6S=eS!Rb{S@4YpfWXEpo``;Oz;9xLCl3yu5*M89(i?)q
+zo#efY&VL<!=N}=HL#BjeLwD+x_H4lM(gwfNE@Ni+l}7JspN#xXRG8icRg9T|TBJ!y
+zWbdGCOn-3VnX<jwV`;zCAd;>o$hbR6Uem{z6`49M{L0k8cb*LUO?a4PSGY5En(q^S
+znn|Bcqg>WNrA%LAR%E?a`rl}`BY3JScv^h$^u*wtp}{kf!t{=-!=023wBYamd6^C&
+zQ$wbOOb^KknUQ5*^54ki<ENA0HFFv=02-*D`P&XZNpFT(0{wYJS`xMh{<rqCMq3@$
+zD=miI<bPQkI60lMMRED162zZ*1Xzu)FD}!_YElT7;3X276w0EE__$p&!Npf*!O#8)
+zc_0J*xZr2sq(YXxf_h${o+RX#>Fdpkd_%AJClv+w>)UkJ<80whihlD0K6blIW+l9n
+zNW-uGDKd%YZ}HB7-n=8@VJ3My$Qz*50${Uwc^jDNi_eOzvHVZ)4bxBd4|h`bpCgP2
+zFnRcGzUit|Y6-Lg=ga+r4Dt2QOP71-EgusL{!z&Kg2l*He*+9)iNJ!EG6(tk?T6)w
+zew04@u0R<<9i`N<3xQ{@Qv}9efCu#&-A_l835Dj5kw0doPi|hKxj(;U=H=Xp<b8>}
+zdE`yy`BGk!yKleLJ%YoB<og-<cKY&Nrin=r5r+Oj{mws3zK>&mdz<`L$<I&fNCkH2
+zU#O#i{F7H*t|N;&76F?G%s+POE&psF=mz~nmTz{u*;bi<7p?Zq7vJb(Uk_W1UJVky
+zkh$dyWsXp$jc3aIU|(9+eY+=_dnqDweBOQVa;#bYe=6ffFwg!sWSp;0pW>TO)MNPZ
+z$xHnk;2mkDIUkv<BRSMe!rPQNS5NHY*)xc_|GzmXOfQAh<oqV7MI>a|g||k)2urpS
+zYrOOxQ+|5C{VjS69~V$&!BdPYUzw<^@GGO9wEQM0%yKB)8I={O{PTy@zm~jt+mNk4
+zQ2)vAslSafw?FNhufeHT{YSo0e+Bh_NZzdN$OoTH*rokX<dA*@B2o0aL<-67B{viK
+z-p|m}tWEGg&zJhm9G45eF)mk=FNu6l`0{;wT;AKO+2*)>f&3fDpC$SE$((%v*h|2^
+zL%V>yvs~^Szqs@1c43s;;m47B3_>)pE@0-GZB}Hvjsn$7(Rd=<r)abz>`3zy0$oMM
+zSm2kRsQ=aJ(*LSzL!*`rSJCp`rsuyU@x`8=ff5%mm7UQsS1iuA0%^y2H_P?(L`iH}
+z85%X;UtZp8YkcoLwc6o}%e2PseyY1GUvK>4wxGsyGlCm0W~#bd-?;9t2L>43`9W%7
+zN2u!Vw5hymWhrmholQG<KBotzY$9zc&n{JytLZhlpXqwa=ei}OTMtg@(nC^a4Obfs
+zt9qe-lxq1BoZ9vNDaZAGDYpavOx`W3+XstIxeZu{KCr1hM0HmMs}~Hyxlq+|qMxce
+zXO`{PB;UA+d`Wyy;O%;J({bII0)8zsfCpgdr1t>J?gd*3Y*MdxO{>Yx;9csFdQa&6
+zny&AazS2^Y+f5zU^n&dLhTYL}wOMXp6I~T8^p|(R{ZXFVsVDH>u3MXaWaf1?2`x{D
+z8r@FK*2&hWymK>dfbK^37q?|KcI9U_UR;*mNPpBxAC92R#btkNJb$M~nuUJR>6f6!
+zi@K^a=|-F5gHT}z^h482x_aRYJ-F#U;!=wNP5VI?z3EHc()2m8wK=0(X=!hDTw%1J
+znUxQ>;H<fnFZ#Rb;CDHFz<1KwkCF!;q@0_P1#X$(m;tWowBb(;g8${R{hLm}FV@q(
+z@7H|YW8&B4@6Y4VzIS?oAOG%4=>xuzUT;w^oHzN#=svE;kT$64U43xV$rSoAL|}uP
+z-sAc5_oe(`@;FnhwoH=-<KTlJ`t1u~40kiWoL}%6)Rak{K>o{V(w3NSq_yh<QuZ(o
+zPiX3ei_8AM#?S1kTl&ZdGP*y5_6GdW3_b<WTArT~Jn5Uy>_+#+W&0X<j~05x^SuPZ
+zA9(M{3_AS5RCV!mLfE{E%j}I8=7&Su2xuG$t^2?SQH>Y(Tk5{hwG_rwib|@<byM~$
+z#@+?S-g5bdCEhW4PeX3kQs>Q<h@eQ}nYa)2<bee$Sxa&`TtVTU<6m1G>O%Y|i#E*B
+zVHsez2CJK*BmOqn+EJTpO;j!Jn0QCDRkdJ%Uer?6i|u+$$}g$gS{)Z#uu65yH?4~u
+zHxF2DJPI9}^3Al^*n)Up+F;TqS4*0;>2}f<Ta1=9cROw_80t&!&{el}dH-0eS>D<-
+zgFFSJL>>%ilDenL``F9xH}c+a7v;zK%72bbvi4Pd2btvuHKj@ZIg)>nS^heCFS`6b
+zUf$<ke!oiID=)u~=KYrH=-2{}ul~t;fBShoHYI@HFv*`H`F;2$$osXI-<`ZStbjJx
+z`^pE(4FbMqMNDkLBp<vC`nB$N>`q#4jTQO@^7SEKN9C0_7i9bL#hUGkZL$em+MVIA
+zmo^7zZXvDU*2_42ovb#<*eRGLuvn80-N4pR{&V0$*TqX!x1#RPfPW!*S6t5fF|eKx
+zwXon0)jid!@|0fWaE7Xd17F!R*lAY_+XvSC_#xDbF2=MLSD%x@__1!i?>{W(Lg#De
+z^!aPnG<`ZbNcB10({rXY?WIq<?y6p&oSc3!N$>dd54DcnUon1;d$ndQ$eN=ftU2fP
+z{!Q%<sAktTSDzCP7|l40a@5fxkGfFksn<77R6#L!Tm+|j{fUY7`hQJ4&+}&e=)~mv
+z8X}k3)mc|ijOVyFy*d3*K@R@qNaF!@Ve`eFyg$_5vHSSIwjVq7ft?Cj*8x7(s0xQI
+z>Rw0KkJB$oyOedVL&X$2-lI<Cn&OoF$|!QwFP+dD6RPTZEHRyXzwXKV9GU%BOV{{4
+z4z&=URb3J7KTZ2Z_Ny=S8McMX*QYRFcIvjKa<@8btW0apUa9If_w?kYY1Ynm@~7Bs
+zUaMw1Xgjk#mvMG>$_;AwUeYID^=NJlV>L<NU8yk+T`?|)YKwQg1Wu)M?$6ysUzEPT
+zz4CxXwM5X4xxh4V?0^U70=L{?v>KFqFhm{Bu(}<|)UA@@9hMtZ>q_dE@=bg{S#Twv
+zydMlwd7I+ZLTN__@)uV_v=$VU)9~wG=l(e?+PmiT_R0r6%hw|}a@K?y>$B6<VYjtD
+zN80B$G*8yU)y>k*;-m4N)r8^;ZqI5$*28AI4{K(-qdRMuBbuo5)hpEDhp021?}vT9
+z;!SCPeA(Pq!8e2U#+RkEP8M1q8-zcFH>c754&CT3xZlU~0e+tZyx^hB{GK6n8fvtB
+z@L%`kzIteF?yDbeuPpevVvY?fFN@b&&{y-yhH5RSV$s&+AvZh!9=vc3u*u%Fxuu_M
+zuSA87K5*BQxeYv*lCNR^9lK4rw(!cE1&<W!pIqHPmVWM2@Jk;q)mNw%Yp~T`aF@Dh
+zy~k<hbCItBSzG<Jt+C*7!LMIa>9tx*_4QiIxfwGXKbUG<{NlD5$nYFw`E+FZH0H{w
+zji(c`=OORSIsf9aR?;<OyagGrn{)lZb|ZPfk<4U~-_CHpTRkw=8KYX9!RTGkH+uPs
+zHwz}oyyr|gL0?`k^vS;bel71Ecf`a>epJ!Cf)u0MLK(?_6={o*$&2)^@ug2^H*Ui5
+zUH;tk#)shXE#WHfBY6B7`YT(DI2ZxnuGJ#F<%DE{m5@z8I^pAyglfVjLLvQl4pq8f
+zoYB4N3*UDJ@tq0uD<)JlawFxy3fd6B=laX|^dVnE@3f(p)2yT&gLl2~?g8jr@JnAC
+zr5@{_HVu|G^(3hcW$`yP9)q_(0QUsO%W%zluzICByB}KN%%A^f_}ZSX>P8Sg(!-hx
+z7^}_jayjF*hUc}!(uRC(K&Oi`Q)&O7Enx?fH9Kv#Uutt2ZQV@1J>X>0^?sv!i@&}9
+z01x4p>M+$^Jx;ZlJOQu7XzJ=UA<_1N$G?R;JoE--*3hoYJd+6@WWW!iQ@v#BR3mB2
+z9@--PlKELro`?5iyubTtPu|b{&$T>zkTU{LFyX%E{bwbQ-GmqOEVR&&UDJ_Wk<j81
+zLMmY)p<Rz?YJ(QarOv*-Qq^hqr!_~dQgyCXY0YDZ+e!Nb_;F<89xbf%_{TkYwdg>-
+z^&jC^RbzBNNxKT-jqXJf)1Q?Rk21O!NIcf)_DBq`R7gC>=$<Qak<nc$@m!;Oj>MHl
+z_iTwhMt70K@Nj{|*Bae-NDL4COyWsK_biFw|Jx<bFuHG*_*SDkPvTidcdo=sjqaHe
+zuQ0lEB)-Gwo+dGUm@V-`M)zcie{OV7k{Djgl9+zWAnvWdU7w_)FD`qLzS0=87IVy6
+zC#1L7l+hykpV%!a@IE?!dDuj)Wq7d4TSYx$bG(a;7)O0;EHy0;UYp*MtXZd~!OssO
+zH_COD_YnEg($zxY<IYeYA9vFC!pp<U?p+_=UH#_A@bE{vz3DGnxVJf7oox>`n%ja`
+z?pz6PR%^D-LdLw6aVO=ngYAr6`@yOAlrE8ZVk%2p!o%lgWPrc$*?yDH?qV6_b6smX
+z-qZ7j`@o>Ox1P!9c49Mb8Qc@qh8{aoa0Xv%kowUY<cEyGPUhUx%;iq-m9eLTbGgN4
+zj=inm8wS3^;jM}c|G2xax>@iw$K8Fs$DOsa=Bu8(X|&C%g&i!ngoAUqH)V*iMCOgT
+zew^Qg-vpNcjwir1Bdbqc2)J#6e*a1OC)fRc-bYty^E!uH=ABN^(WQfsyTQoc5XMy~
+zZMM>9Hu_AfdpC4@W7tzha%9vfhc(=25nU-6`QN0+cKwW)Z}$yt$V|R!xv}1g9PYvH
+zZPNR7ot~k(hodJo(}zv)wTf~%cEB$mcU8an$tnH0o#byuhMYl%=s@;~-td<Tr#?MP
+zzu{VnrXT9YSR%YpVX7`o3+=RO;r4oXWD_(UPTy=En*QQR?an8SDM{YK2%Gm^J*w%X
+z-nVJrHEu@&^XGedcvA-YLNOuBI@_@-Jj0oRevo0f9dlIMJ&DoA$ZbK))hg1vU&T9C
+zCnY$Bu1$1ih6gzlt%;65MJwl!a5Zvu7Wx9?S-x8i{WmiP-lgtDaMzUa;+FXI7mKMU
+zp>%euyEL&iW3}$IP(}mCzd&o`$>`^6`*qofPYq}O>sRyR2L0x)*4n{c!XMrQmDdQb
+z>;U%Ymn+_c7VxdJDFxb=)7R7Zj?m*7(wm`4hE>&BwSL|`T4X0ag1me`J$4~Oo?)E+
+zmi%YYN7@-<Q5LILqpfOgMeCRl^dDvSx@jwV-;4F&y{~M3t6FVws<|UtqpnbOd&@?f
+zZG8{C1z*8aa4dJIydA@;8qa~(2Q#qCiA$Hq#nMMN-A%ld5VJfiwn6`CSN95AZ0x+{
+z>m$JVz>2tyjZImN^{b3-D|opzt2cvi=P>3o>VAv)bc3az_n5`nX@sJ4QMY_=D)jE;
+z*~b?#DIe&AQiKN8HpWG;IxIYwtqq=<Oz6Bo-=K#JPmEf=;?Ze@X5`?e1hw!J@Z1lL
+z>T7TAI&;Drdsa_M!9=j1UC}o-YK8G=)V?tXqdr)^eit_CE-l)7R*!A!!?=pFM0(qU
+z_wF1M56wbW?i5+@TiRBw_v!qEJZ<p78QK#`z9{nVWX^wv^kyx}`?}WWV13!5*4G)6
+z&3&0W%dT!+OI%1DZ}{mdZ9LeIeuoB4;JUVtx@pH;qq}CgcC+vcbUi#0+4!rA>2Ho+
+z4h<PY#Zz3~zCo&QlvVXDp}tYewSJ3Ss_sUf<H1Gv=1ay(7vm@0*2g>lCU~Vr)g?}I
+zdE4kGcjfZ+dXTCccOmo5`%_ij>_yAh?@=M0_n%q*=4+MrK7S%L@B9#DJokzgH1*uD
+zO@nW(Q*}|${95q1j<5{gj9<32H96VsXaR5fpe{r8^A?vaYkiA8jM4jfo!X$zjBtyy
+zsO-AdHuR)H;I7f0G@DxZE@StP@TfCREnI3J<ei1yFM9S@dSpsG-<hR{c$euG?*)7|
+zD{9r@Am-r`uQBb31a)>9a%dmVS%>0tW*<t((Meks6n=+0DbevjQ1l&J4-Lt2quZ|v
+zio0X~p`knvbIb-Vup%>Gg2VS5XO@xY<M2&u?X0e971a5a9-1PyNJgK%BbLES88{4!
+zth!V3Nx%KXHppA7882??qZY>N#*1bfHTB}~FX6pw)WXMyZW{c!QsabH6A5BBoM)c+
+z3R~oY-p6duZ1A7et1a7)4)M%6n&5fhP-4y`+O_JD>gM7j!*Vi?4COhk`H5Opm(Dmy
+zQ++$nqjy}uhgHvfvCJ0dy<mwu=&%p=J`t+U&a$hz{dQwyhLyI0b20c8NxN@Ut)hoW
+z8)sD;>%T%iJ_7%}Kiud(hKwGbsPfi?s+)EWuWIavtSJTWW_Wl{&ozz0gH}Ryq&oXc
+z#<l3WrTf-A{t(X_;DZ>OI{ZxS6<so>?LFylz8a!#It%|jSZ&)VK2UV%CJ+1}W7vXU
+zFdO;spJ!LBe@5@$<y~%%4PU%`y;WQBoE}t@+oWHyJG&?2%?E8ZZ~5|w*b(3%GIHA4
+z<<IZXqjz`Qt-6!o@tw8NT^&`bo8{@~<Nexx?1q<dFxREQ!x<{tJH`^{b>qJ&=J~kD
+z*xH|THR^f0t&Ho2+Cg0n`m8SOOnZYqxXXxBc}e%iZEU&L=>8+)uQl7~-fAD$SbyXA
+z#?5+6S3_<8uJLxOSLB&FR^g2;wYgpG_%X#k7(P^N?c2Lnt<W~szp|)N^zW(gd!wGa
+z`{S!}8dKoodH7&OekCv0VyA+CHgk1_9_g*t!aH|@OEPk5%b4u*A2HU}^8BD~^NvD}
+zB$Kxq+3wZDz44?sNjrvY8l0ksc}1oQeaJ7iVqd2=puC{GqLqD7ttXK2%k*gMkZ7;6
+zYR-0KdOb3=0DdThcTZT17k9!7lC~)Ve+6^E4s;V|tU5b_`mqPcN!`M`AL18$m}ie3
+z;YD_xZF|s|=FuX&`-pRho6&J!<~gye-V+QD&pw*yx#5sIC+m<ar|n2$&haBda@rnL
+z(=_2<%izur(HRQP_vAeczlcnnPaRVCOyU#wRgY`~zqK}1hrLm^N$c0C*0>#e_vW{{
+z7>C+J)gxW>tJ>#meOK}VSIqBwDdSSQ(~vaUQZBv?_`4zA=x(XKrRyu^Kbd!q(`OdO
+z@9RU<hG!qRyRm_}c1!JDjWQ0TZ@22VcG=M>8_`jkDC=}1tLX3H=T^K~0nN*YST}mn
+z4aHW9N1qXWG5lWZ#(7#_Z?+Bk*z8_A>7t9d@HwR4Q`*WLbyiJqI}CgcB0pq2$vAW(
+z2NOQ%$+IH6ck-<;<nn{ymVc#Mhz^m5-B`C))4fv}AITA>T{Ts7*q^UdhehVChUQ|E
+zt<|);y*wvC^Gsxig|tHCoI;10gWOw%Oi@X0M<McX3$jrq4RvG!7g)NP4;{dKjx)>1
+zv&h4I&EDyHuP4uK+dBgOTIhCZ&h#Mk1F4I4#6#bRMC(R7^LsdbnWI^}pMW3wYTX;O
+zfAfRY&FbgX&7Xjy@QCY3eNOt3tvPMzv0^WYJgU~vW09M`mA=B~zKyxLBU)V@nESoa
+zDo=ESU5q`2&iTwF)&>|yqC4A{hr~+0aC|zCTr7Aq3Y#?o+0uZ$BK~T38-5-w&aT~)
+z(kircx$x&6ayjy~;7%C}8ueAn+zTEx)nVuZ&XnW2Ern(4X!N7LZWUoqv)Ieq;H52m
+zU)Fb~(r(cuijckHkKYQsSXmCnD~o;K--}vB_sd{j7CNmY@5i)ji`F+bQ-#}QO-Ra=
+z^Sv2g_x$bzereHDUwSp(TZ|2v;Zl89g&WNo;wxetWtnqTyyFJ?Duce0`OP<v4e`%k
+zGUt7FE?eox*J-hIo}m8v?w-82z~eNuN`s$Q!Ozlm(Xm~$wGrQw1;3WS9&FiO8Aksl
+z;L~cXSiW9-Sy{jE`LSlhTP1}1O}u<_ZPqV*K0G%(b-#(@FvoUtt{v)l+RP`o%Cq1<
+z%zPI7(&z*6d+p%cVaWPMWjpBQ+eP@kG8xNacj@R3(!NapxY^_K`Qij`&Im+582$5H
+z7kCT4jrgVFd*Pf}_if*s3*Vc|lUe7(SEFwNI6Oo>RzD6+)FXaEiywy!s|(+o+w>C(
+z&o>M(TC9=kYSGmg6E`&sP%Sclc8<q~H@d2EPwk-HrOR!xjg0Rlq%TEx%j3NXKDmZ>
+zvmEp03wq4%hT4I<?X&}#zPkhY1CRD?qI|w)EpMp3ZFiG?`|fPbYHuQM`_(Eh4PM;=
+z?+DLJnG4Y2kK~yw{&Bv+T((>EV);e`-$x&)+oan%m+4k}JL9>5u_ZFjF741~?f!Rg
+z5}CLKyWYw;>9>4fYy;y<d-W>s{fX%0=$XGK&8ZD6{{Wsz)~!?9!mM7I^OBfzEXeK(
+z@|B`HH&V_gUk5bB+pOM7DewQD*r}g^>z8_LinO=md-BgAe---wmzHRIzTU619iDB7
+zG+JyCZx2q|91~k@v6f4p34Q^bwO7Y`f9A)tk+%47#eV>QeIKsr<UP(f5c)`;v2K#r
+zGgWne2t9k8s{4<hEp6N}zN#^4d2Fl)9Xy4&kv=P59v&NI()Z@BKFAlbbvm4?rNQ5y
+z9nk-`^xGq$>Toi7J7QJK0d#k<;gYGNuZ<&-^ldriP7hQq@_o^5B&~D4YVo2&o$gdE
+zw&ly;v_jV%=u&3cG5C=3S%X-#V*Tl>RCfvGrEJG&)^jdoyy>eyBDS1*cHSFKeQ~in
+zYNL0TQ{RXER7>YTY;NXl`{L!#pB@HI*bkjQRo(1bd`{}ANB`=)O?7+cGtSYaI+3Bj
+zMc?Ve+`EQy=v!SKH>&P4399AHc-11hR)^E*mbtQXAUuOig%0pXNN2~5!b5hi<nNg3
+zd+r=>v~)n<j$uYiIeg3*X{mpoaVIjDK9aglQ;+yMhcCBov@MU_c>1@Yjh)*wlFNoz
+zV^7~r8@6XAm&&u$Ri#=w`VkL{NjCXtzhTmnHHf}eE!OVTZRH*N$@2<h6n^e_MYYtR
+zXIz>~WbDkxww`5lpXZxv5@KSXLf?Cu`C<XQtXIdz%9!l9oAo!+8qh^|Zn?4Xbd}Lk
+zHY_G~AbA=YW2b9xX#6PC=sq)Fbw7;GQl{CwtW$fF-Le*9>uls%^cu_9^z&!X=LEK^
+zcEIjk=!{#&q@O>XW^_M{t{R1Xc;-&ky-q2w=)1f00bP=Rvp%qES8e~@XQ1gh`|Zi=
+zBwsoG09_y8IUITS;mtn2mGM4{_HV)#-e3uynxTTHeu%9hw#dwg@Yt2eAJO;PmK3%o
+z5R1+7%LA!i&FXgSLkG;TGJjwzfd7l$5S91q6)PS+Hb^ZLztpbUyxsN4p{P}ZW9!k2
+zqDW(BjdvF~aIZmUy?$GlWvp?2SM9CjyJdG2c2AT=rR)k<<HSZxCEN=y)@y^jD{N8T
+z&$Ot6-RR})6!xAWv@&M(Fk>X^Q+47ydFe)@6&Y|=@UgVzw+7*NNe|MUE5X&h-`T2%
+z?H!>3H`7<6Tj5(V(;iT*d*P=A*foDd?zQ9h(V>fcU-nx>;cqUyr=YbOTW;Un1+58X
+z3rw9cowkeasLE1XJ3sHq`#rLynz?-+^ODG`C|f_Tq59b$)%zVBbT4h6<ik%fzwe!U
+zPpjxbZF8?_bt9KHAy;-Glk1VIW?7SFw|Ak7+S%b;F1qzDJ+EuQ#h%}t=`>pEu?<YR
+z!V^N*H!M+J@?tZqPMM$E??moG<Ne6a_A1uMZ-(Dkv;O;^Q@w=`p;w_VRN-TeidTJI
+zeT-(;5f{2uLXIm`HH%*L8D*+1ah<MDdh%Wex6hVMZ`?&c)a#-P4{X{Sx_2V>(pk$x
+z$EM9DxYyOpn1c;^BjJAL_y-Pc&51uc)RS;@n5W3QY1&Ha{3>&5qm-vToo8+{y50E4
+zw^Fz0(A~&{B-Z|RJUy+^IZ`d$S!C+7btk;vTp#JZHo|;&R@Miq{c9pCq2nLuzcl*E
+zK9;p7?9pfNGX?C?J=kjEclii=M09AeM~@<x?L3P;Dn6Jnp2M(5#TE@;m*{B1c6*R|
+zvXOlv=cizk?$WR5nu+Y11#gONdJvht3t1?-*`Ili{B*_ofK4jCE%rn-iM*CEDmGE}
+z@;<RK*s4L;vYp87gBLU2d<J{80vokne{5n??G?MlHZ|>3k)g;5k)0}Ogky{T_QY&_
+zCXM5lHa6Af?nYm%d&@Eyf5~8PwHnmvMlP&YgS{EpG09q(Jwru!kvUyks8=Pk*W})a
+zOLpoD@at3FagCd62X<{WZQ23fwNv%WcIwJ_wP7pvV^+1kvHr%zjaxz&HJZLMY}M27
+z<j2oX$5svMWvlA{)K(QcRqWLVE#I<L@qvl0nxYTzimm!xJ2mcGcIsg4)WQFfotifI
+z`|MQhf6Y#HDh)f;^8e0GWsT>L$XKyYMZb}~N)}tJH<3OwZPd`a8ym3^Wt=@#d#g{6
+z!%l6YT);*x*R9^Q^u<(c(14A40{cm9)Cz1fu}dGu-#Wq;?iC--Nc;=ggnH~$u~E~B
+z#ZIm1Wv8ZqgB|-+_(tqi@!M6P_iVyO6*={xZ(SuN0sj6uV=7gP@%{ySby`Fp?>w!~
+z)U)`zxC6qpSA!lhril+V%A(b2YyS7`)ni&8a}U8v>{Wc@3*95WX|Iaz>t$Zs`TH9h
+zg=QA)_m82?XzcelppVQGebH|}u|;~DvF9VT$b)OOKHkyHcPpWd_;9xnyC>i;^wUWE
+znWi0oyyp^K#CBf`Egpsr*%1-&cEr?=@!5^m26%(8&0ohJK7qYH8d@b|yT8Zt|E4c<
+zulT^Vh|Zd$J$V@sdq>c>3o}N1(}($wuX_f1@M$~(zq~%iy76P$Dr=!ak6LtxKJdpG
+zbemM>Z09Q0PQU2MOHH+IjKtQjQ+>ScdSp`{)~I$tr!iWPS6lC!lTNVbLDoEF9W?#O
+z=A5D<Pvy8D@~wx;ymSnEf91KJyyuuV#BXp2ddvFq$Jm+TI}pFYvjp)OxFU^a@f&Di
+zM)MocPJ9LdAA$-|&6}xD{0D9LP}mnS@OQ{o@r}yd-(Thd!a00{AN2I>k~O#VG3gg&
+zpM}^xtFBFPJoNYNm6_Oj+3YPDvTj44q3eFpCuRTk%EX7Kw2lonUNl%6nvBojM)ZV0
+zzLa;jSI+d8(Wb>aZXzwEb9?31qeDmC09?Lxe_WI^G1#~`vv2yvo6#>;h5g8J<D_7x
+z{(53$L43Sp=#^?@La@5H6JC6YZyewoQBfltQDF&=`=$+bylfrfXmh1HcA|&8PkIOG
+zeZR2usf^p2^TxDcj!%PvJbgogJU6~GX4KiB@W@jqpB?pq8tRz)tQyyZUN3&uwB@QX
+z8+$Gr|7!N~L9zM5`{LJnW^!Xby#FEnEIQsi&1SBZ%i7~K`eP)zrHAkdYg+ZJJqCO?
+z0iR8w=sH@Mx#lnaJN%dj;cxgj!t{5^oL<1#*i1f|$A?c<c^~N3l#dDGx8cm&;e+^>
+zU&GFMo%uujHZ%F|S<=Ptg5BSDjAgJrO&e5R&wg1Mv*pyaWhr(a@=wO?W@KIwxSymA
+z#qiz`OOQR&s(Ul6LEbDa=-|`nYDSjPx*A^$YkGa%rE^*>1kv>hfr}qel@4v)3;&#i
+zZ!!~Xv9s~dY*Ko;)G5Bh8R%&O4`Tkkfi=OKiHoWCex-Xu30rxW^^zgPCsH%dzso%6
+zRKcC`safZxj`u|GSN%FOQYW2%7aL^%`Oxv(2)=bmOVfLL-xR@frPXLIMwi=$?`N0_
+zK?M)-w&MeOfN!p5y~cIa<w?gEv@hCdemBZ!Hdyc2j6bg}NHuHV@3e$<p2WvvFg{<T
+zEsgpWtwMKirplWlHZ1x|B;z0ndo%>uBf3%qA)FA(J}*1A>BO(9-xR%h$FT8@cKStp
+z_OiAox{>Iz*pyv%u}$fl2G%a)sZ&Sy*@12~6&>p2rbn*WQ9Gc^&K`**^sKUrnb@ZN
+zyUI1=IV-lL*t01M?|r@j`=$wf=!<-#ku&|#$<!nEX*qmk+*8)NHaXc*o}A=pP9E)O
+zWRBCy%Ecb2;|yAzTiLvCv7S|J8PtjX?Uc2xVqmIlc&qq2*!k{N_+Vu1RD7wMYp-eC
+ziY=Q2uZg{B$KNOG&ayuLaEfi?Ge0-FQ~2&9n&u6z-;~>SPgQGZ`=(r(D?ib~yl0R{
+z?;UHXJaue$rT7y2s&%=C=MG=;33go+Hj3DH<yxG#?VhVzU5u-<bIX@(#=bg17z011
+zSz;EhVSaoTf6+}`QM3g=k<1&iK5T&haW%}LTy94eytdi@JdgZmdmhPspMKO>r*<dZ
+z=@_FHI9RhEn5L<PACbO8^kc@roh$4c_wg?H%DP+=@H<z8ZS2qUaK_Wa_>DhCp2`^h
+zE$xvxryalR)4ygP4{|h}F(vyRWbe*A?A76-8{ogL2Y=B8>e*|y2fbW$a#{P8^`G<1
+z7k!9jzFUdDrlVUlGZtCX=r_u0_3i-1Aik*_|Bv{vML+lif9e_V;O>iPnNx0JUUc2H
+zeEkVqs5gqW#?hLZx|O+i72$Q}*#(3O_+Hj3-({U3t41BZ4}Z7Jn>FYRp~Ny?w(xu(
+z^QQQ|Wu0L*zV8fR8A_|G5x-+{qGKI?$nDrNvR<$f|Klr+9hH>oIN|qwA19x}Cn<K^
+zancp*WHz1)nLpF8y%e-jk$Xq%MW6Tt9&$}kPJ=au<Ybpa=qEIhc78}3_cQ04K5*J6
+z`p;V0SB?&J2K}d*`D_HbkkI{E+9Lk>t>7L^jQw`DnKro4jY`1JLR;=*e8<xs1N^k)
+zc*i90l{Tb<;}#S5p(f6oP5g)WpMCgSr7hqe(1i+u_l`gpS*XC>r8K7%+zY|ozP#VY
+zos0*;-;2IjL|;kY4xyjI$3$<OOgrQ~jJA|VgdyL<SbGR-T1y*b{XyDL>u*C~4MNt1
+zzON0(|HU@+@wb7!iKad$ZD3xw)P_&|ZD_dO=L_u8L(!E(y|*}hx^j!?#N_X!O=Z>n
+zVlD8U_$+0O&BeM}n&e}xPxNdzc9#Xdodm3j`WlO{oAHrM2IgigC<%;L#>tDF@WYPU
+z+qyQR3s<wwyM;MO^l@zdE|IfaSpyXNP~@Y?T9L0J8?S|?n``fBlsuAO@`>F0c0MlK
+zh@NVT@ix`o(iJE_0y!gP<}!xmJ5n}#3~T(9m%3#x&H%5b+Ptm`@}`h4+b!#6VWuBJ
+zz9~3yJUx0RwtLD=$gMh6H;+CnlJSFFD2M;*rSF($5|6rByNk~Wf)5R3hnuxK#TuT0
+z?8p|m!JN}ndo%vYTe^1QyQt<nP53q1z@ZuYWjMCQPIQ6@TbLKVJDZLCM=p+3_|b*`
+z#1|#JEIPt*>e_)1DVx1NG6$%8=C(?|xRLu|(4k=t`-Ft{$awLm8<f=uX{=WYobmZ$
+z=W9KAjr2(x{UJI`Beb(ahbfxPn><F=PHmm>qW3@_S$DMw9Qp`cbO@P)gg%11-H-cp
+z?0msJ`M-fXd!N?NM3)xY+HO*HQ|tbFv~~5Otqa;F`)S+w4cg*Mgtl&cK(Yr%_FVnp
+z*wRMUm0L^QE(f|+-eeiCj8mD@Wo{SvL&%~G-~ruE_7CZcWM89ikK@*=%X=I%dB&GA
+zU-mbSN@p#Wu#RvRJ-Utki=uOj&DQSU%c$7fD7w8H8M24IPhZ%R_vlxmcjUJA#zSxw
+zT<qYIM0}7wm`p4>Xv5CG|3|x}$Z-PQyy2RTPc`;!$=)nwEo4qCa?GP&3itBvDs;$R
+zZnyurnf|q^HMw$TW6k~sb04_6T64<!zpU+jR6*T?jh24sDbEj9E#c6h0ezqmm=zuP
+zs#kq*kqtYL4Hov3wzGFyWW%)%wW0dYYGF#H%1hVd9oC;T<jOu9*$Xb~kL<r%FMHfv
+z@UcNVjMrQavmW;C*wJZs;z#~CQr)z0`QVMsbB*r(=v%{?7m<^rN5fx5?9=)Elmzc~
+zc+dr}zm1->foBf1)XhYPlJ(5hw!Yql%%6(6Z!^3UgI}~8J^ayW30`c<zKQ5Ua~3RL
+ze;<2ws>Z6izp-~mbj<C{qg7h))Kz0|J^u-NcaGrS{{sE<SMXwAXdu2=*@v=*?_@1o
+z#-5!7#~)}D{8K0X+-+s0tzY7Qyhe}m=4*pH#Rs=KI>`A{SyF2~zM)yPiS=f4-_Cw`
+zu5~E(1$+EAvgc%(f8Wjp-Jas+Tg&uN?-RQ6e$D=rHSF6FIkt|yF7L3{<q7uf1R-bc
+zXMTH{b!eIYUSbX_W_|D#=C$D0Q*(-0<9vyEZpiCncpk>OVKnK9j;G9gLma;6IJ1mA
+z%Urh!z59aRFGcq3%pSOR1nXW4S6jh9D%dG`WWIacHrTrj*&(`O7JDF^$PlxQ$PhdB
+z?lI)Y0sPl%*!Ljxx}G3=AHLE<*lRPe>1%xI(w_Ti%d%c=Ig5XE7e3R&>@!+NyI%TL
+zb@R3(V{%p>N#!}M`5phhonuO8Ur`_Gi8lA`wAvhAhweC-WRLZ}!@eEyfd}_BMy|Hf
+zR`9+L9G?RB)i?U&<T8BQoLMsW>{u9EL4>EVV}pt3Si8o{8pmn&Q8vMQubw~k=`r?I
+z9mKb&YekMk##bYIduwBg9mVW<eCe75ht624fDfmmo220@*fLS&jo>+-{U{kci+w2e
+zoz!2BJZEpaY2yurhBx8^5gqaV=n&_em{8|XWVz@=jVaR_b@EFY!SC1z#u@wMo42UC
+zkD+5cW90yKZl?}>DTj{*t7nJ8dkZEEb1WoYPk6;T%<=MsF^*72U*}BTqplt6xD!5<
+zGB^A4EF}La>s5}IqN1F^1EQQm9alK-CyyIldTX28vF-62MsEMucyaRa$8$>;ZLch`
+z4RM56hdSzALmhuQG{muuvlOdi5*(8zz)#rP`@=(>1uph{@*K=~&zP3r*!ltM5mCDH
+z24FR=A&#fQt{nOFv_$Okct_@;p(d;?FWxa7p4<9?da;NzVAh&VxxrC|j*h=HR1QUE
+zJzyIForgKBZJTn%|ImRwVYr0$!yKHmSyyx@-Z9%2?}&d`Z>>fC6<bRj!BaQ`wDR9}
+z|0(<irw%LxI)=p9o!jWU_hW`Sw$XoW;3Mq_!Dk?C+Q)Ngh`M@GHvV_|K>EJ<57~`}
+z=>IK)L<e^^bwKwsr_^(@hhhQzp`n}T_{U$zAJ|M_eGXrs)!P9N1zGNV@&J2p@qHZ(
+zhIi)B-@~B)OyZZByH8nD9f!d!7n-Jq6*|uH+%KcZq2d=hX6}o3JWIYibB5v1nC*~x
+z^c3l*j2oP(DG9_y_%~9`w!94ANS}#cK-Oc!h9K)LtTDpNPmeQR4A$b!wtmF^td5%=
+z%WZgad!_V`^r!U6NZGf=IBnpZ$)v8HaaU0GFgD7z=Tu!1HsdJTGn+7jAbY6R5XX<n
+zGHvy0txsnL&nJ+R)$B#s!t-&SH<8ce)iIOLx0~;hZ?d_Lx5>;m`TQp)JgBn>c<pKS
+zc);74r$fg}Z1Kl?JACgo{&=Q8?n4~Jd4i{3HKzZC{y8Hy^H_EGbrp564*Xn%bV3n9
+zd<732c{)eN(ofph59m^dV-DbF!zTLC8|Y@lSG`=_92HidlS_!P*XLYA_~l#A=4{}7
+z3?V8b%9ERMg(oI6#&b>PAkW``z4gvG&xVX>&zOw9o>_10%E^6asOQU!fu6TWJ96}D
+z&lRr^%en2?c+XoI13Z6t>-n7D0k0xl4P3tSRY>?9M+w`K#<5R&yyM^a=GP(7cg#9=
+zt>+l=mmzU?yhZq3Mt@ILMnBKCq=^o}NAOskbe$viZ!I~knOAydQ7-1#P|shF{)jwj
+z)OEdM*|CY9S($@96aF$RXEEOkeB-Xr@H-ZSM&EH8@lC}2C@XkvOS+bF*ExLO8Sl6)
+zH13Yo;B^=A%?Hw&u_F&}OB&;N7F<?i`>mth+rU}!jM-=UB@ZWj-t)U2EvnP~U+m*W
+zms`VF5uVvg5Ibr<aRVWPwOd)A6_|{vBHquM@7B(SPZ?{x3(ur!TIW7^qxd9iuqQ*u
+zk0B^R2jlMy<BKydGvo|lDdX@B##!w-ZAK#e5X?EhkVtFJBa2ty4~uLP+fmM#9LIh>
+zf$cRcXzxV!WuKi%e2VqHbw^V@XO|S_e7dACvft9e$mpeo^kt!E3}M6jXFXN#f9lDd
+zTNqh2ctg(ExrI4r*R7f{)A77#EP2O}SIXqRQ{su@c?|J?9IDFcN8N`HEy$TkxyrW^
+za#AUG>gZTc=-0zM!$MY0JdQ5f!yK{lA3b?jpp#C1q#;+%#m37TGCG3GjZ9>2(V|iu
+zmZ-T7x6SP+vKBcKkO5hYeZy7kSUHXLTx9UeL0#h;o3a~at_jRnvOjw=da4s&bTQ90
+z&?cTeJ{61;@lECs#5cK>{XGHSWHGc@O~|~!o~a9op8f3c3G6T1q}k1VM$)GWdFPwU
+ztjuM|0{=WFYi;q!?+oOT=nD179<d9=PN^TKUKH6>?!?9#$6i_g9wc+$ANs*T_DCH<
+z<^;}{9AFL=dsuzrd`XCD$7W+^A5`{(#yxY)`BU}-ZsvOr#;Ng*Qn$gH#6a<va`u6`
+zgW;3={cXRKxOe+^{i(Y7xwvgP&l7|WSG+zn=PJS*z@_anhOZ(#_nOb&vl3fNXwkl}
+zCoc>h4-N_UpnG}5Ul{U*>hsjm#8Jiguxn3l9W{4icx0HS#s@{kJ4D}2M<)?qRRwe1
+zT>Q*o{}wt<_Bv%RAN(Ev@=m{h*|a(6zra~4vCXFAm-5hmj}Xp?eSr-m{tv-dd{eS+
+zAoLfz0((18)~Mu6U0}_)fc`>fJuB-|LO0XDj1TG)e8=KnHqdWB!r%7^cD~S1`bc=|
+zFyEc2M;tuPcV+*vtn-NfQqDRuKjB+szXtYxG3y$eH1@3XUe3A?X9~QozCItc>=E3C
+zU-2pbdfWTdEB^BbRPe!`8g*9McfZoS+X<hs|Db(!b#oPMJB2RawmPl(WnyVtnkBOH
+zebNo`zk=`hWi903DVeiWsCPA?9{=>q_^oR=Ga_vi8>18d@l(I_tyw({4)J{V6yHCm
+z!n{@ZJ+^`O2HNzB7J6_sd+@ih=lNwq4RxKOuFb@<uGdDLg2R5sZRm>dji>N6pHe|4
+z{!(8pbMa?du=h>X?_l*R_TTaT0KV?$Y10v9@qPi`1?=a<W;uI&O?9)hP4*xJ)?{ip
+z|F(g5vFoLsr^v6^S0Q^3_h64TUFaG3;b@~V$rj@MbLqY7Bj|4#H|6xpT0#wLN3W-=
+zvxV#%EhkNUO^GhfE4vCJ(_O_m8Lr~U+PB>~ir^+>5b7h+nzsb6+Ue$-`Rqe-L7U0&
+zjd?DL@5ngsz{ayPE;~3|6i$3Vg&lloNSk?1Y928>Hq}7aaKTsU(5ELer0(2|DV%$n
+z%=xDqIR`a~^H4W%?kkIPsF|FT%HX_I`n*rB`*VfdNzjh{DeEm^hRfkTk4)s+pS_%;
+zmNQ{;pTs_%Gp5DV;Y;dn7%b=F`ZxV6-*{v&XL2WUjtm{oI$@=GX3iOGD__fg9XU&Q
+zZiZ%_r%QuZ%4vVtW4`ln`x&ox&J4}NC$vM;%stB)q|3Od0B-txgINz&;qZEd_hHVC
+ziC#b5e|8Mo+1Zb>&^AG98HpW#ZibwF+h?AAlXG<=4EAW#Z{laJVJu7ENuSj-mc`d8
+zye58@Huy-^S-zJpFZDO+QbZfSH{E47(`Wh9Uxk**ulAzrgn{NgALry89zJ_3G?sf5
+za-ee=w*TB~SGII;eo$y5Yro;YX73s{n4A|B`b>uozlA40((L9snC$%#+4T(Yk;tCE
+z1heN`i}cDmum}3Eu6*|Ae)`~JvfHlFT4bO3Na!K5?GwT!*_QErvdz|Mz^my012x(t
+zXCgnhtM0&=$o@e_i=2i0jP~rY;PVHcl|v^r?%}NN8rHz}v1To@P0rhj{l16wABDe6
+zd}gw~<tiO+?nkm9+g2j0YVdKc!lxDqJ=PHKiNtq?E-(JL0`|#^e`W`Mi@EqK#HTrh
+z^`K(D89qJ5I}aUt?HInHg?H|=V=rc>cq8yxtabZf@xTK9#d7=^^RN@k!|?y%H~S&~
+zpZNXU@P+vNba0gNGS@16e;W488v4w{ZE13A&9%mh7Up1?d&F*0*h|*XuJKNM*0T4I
+z|FgrqUm(S-$9gb-r8+CLNx+^T&VJ%*-uJUE*0eP9P2u@zr<c9iBzwd)J7+8G-nIy%
+zd9%%E9?3a4kvB3w2G-j+TiCqUlqvl?H?v;-4E-hd7tGD@-CvL{GRn<fHTF$q5Zt>r
+z=VTB9aw+{mpTAV<NYgma22JON`R+DIhyLJyR-?ZtcL!zeNcYPgIb-^{UG6;boiUw`
+zFH2}NKUdW~!}p``=^SExP4vTuSW`R18k_8|u=Ltnp;!m`wlDW2`?O_#-3&g*u=iJT
+z=2`Zv_3ZcEYjk101v#f9?}Ctf!N`;l^KPSa_#ED4pL$w>S}13go8iCe+1z_U-&a?#
+zCW3#cdXZYF^-+0?!;BU==Y23t<;7t0%DpjPLiaB0-Y1~jJ#&p@OP`<|&L2H`9eYks
+z=ruo<HQz7sYrSO|Wbd)`?`)_3junG9ma(^~0NyQP|FN6(q@qD;!wDTZD{Gsy;nfwK
+zK_V?p_Tn>+rQgNZ^$`AjJ7e%eJ+`R;nFOzzXJ-|A>fHn-eMAWOvyW3(wLYlx1M<r`
+zJ{eb>tvM)rI%Pkr>}}F?)`<MNhm0}1n&24D+L+80hoND0IP`!QtD(_eWU}yZ0edS&
+zRwWEdzj&HE7nrl|(3oSKnytKasA{pWr@UZYO&@nqP^7xx9#xd0UM$#Wxln<OI>7x5
+ztih%n;Eo3I+m~{0LlCjRWZkrs`sH~IcU{Q7vQp?SvQA)fSBk*J_Zhgyp#l2HJr0sC
+zcR5I1a+ia=2kvt?H)9h0egplV1s`NG-(?`{xo2s=@1CW}fjO<T@8vlyFWi*PpT%&F
+zU)5akiSScq=;2SU>&N^U%{<wk^TY!<Pdt$NVyJfz^$+GdvG7+Mck=|-eFblEhWOIm
+zJXgc(zoNba&`$WRf1XNKKS{qR@6p`na9r=7B5NPY&@ZSffonBaSSNDd1NTyKQR#&O
+ze7CVKEm`sY59(=<dt$g>z)hKGbVE5$UJcxLKTUL#z?boUfp5uuG?Ff`yMXO3Qhf`!
+zXGh+x+_@1bKVQn5_wD%dmh;{o>&sWb-7`|h9LdA|IDz_#<lVeO$5-YKdFP&+K>94H
+zqo2PH?zIv4EduM~hvoWUGX=(cAvpQ&vx#n+3e3FACg*Z}lYq(nKY{u)<o(*q@7MF*
+zAa~`=_0=`dq|Lyl36gJ?<Qr(x;c9v3j+?-Hs=S+b1^LoP@ZQe-LMA@uok9bfhDn~g
+zE|*E*{RQr95ZO?$ls)N@*mah8$EGVdcQ(4_$1;A|kKKebI$HZe&9Ho~W`uE9&O_Xh
+zqp*8y|NiUTx!jR6<sA3BaDF|d=hUZ<-?d`>SKKdle0a@|<$i{**c1AN9@n&)eUch?
+z>>RfTHH(ei9;!FHBZ6`aZ0q(=OS86Z?~h&RjhpqyCx*_p%y{nsZaQYo>v$}8+FWpZ
+zHnWGweX`zjf^d@aO52DNZf6fhTwzX8Tv3ibJ7mVBxFI<iaV0rA`)zCDHhWfcPIGVE
+z=A44Kr#<eZ!pNGqEuMG#Wi)5-td1s9_IRWPJ6&O?yPt|0?aoV^k#V%xqX_PX`kZ?G
+z*Aory@7bdNV&Z1~R}<~ft6u*l_xSvEBL6Yc2F)mN)a!qrxJ7@<yyqvKyL>j2u9^9M
+zLB79F{Cc3ALHz5)cfFa-%li55`zegunj`o96cBHvtZ}F~$9<Il(&T7?$6Z<&sg)My
+zY^hz=tk|dJ0_T-MYQ`4*KPRfL&7O?an{&26qs_dxVfPm@kA4+uwB+m2oyXA`N<(T|
+ztmsIaIF}KI>|4v34jc3T2iWFm$Xv09#Lw}tJ={C|Eb}Hh)=uQIoL_4uy@vH9(G@o%
+zL({}Ag$EwAhaq#r4u<*f{z*Z`?j?QC9cs)}<`*Zj-}=g?!Fw{)m?q?G`zz^<au(=J
+zENeK-nN#2&;T0=(s||f2z%OC4&xQMp!nt!GBFgO;g}<Utdiq5<LsWAO`UU%P<*qYj
+zMaRHTp{(;AT=ug;B~5i6LkCmV0*Bmp<d(c~=py)-YnENx%D(%$O`K<}N8d1zJI6=E
+zL)IkjN+ORd*)bcvSGh(w?xSt;9hnbLAtRM*q~iwGEwrdq6K3u|5IFRbHU-*a!)_hL
+zeM#)0XbNNgw4-m2ARb9<$a)-f%!Y;mTGj&-y}N)|^qDqdv8`p!7afHC<$0r+->jPN
+zex)$>7!4<k;2i2m&aOuiL@#+2x;GLYB$N@R5M-{C@oT5AMHlTr4$HU|`paD7f_FZ^
+zz7m|}%vg3h>&)P1fP>)Z>t}F)FC?Gfkj*-)=zj7|`G)lM<UJk#5s)>d+_x1?KbUfZ
+z`;EM;AJii^iu5ArrkeI3KRyQ!=`-0M-Ht3+1x})K$eml@$9+xQpC!IF?t?0QYkTFC
+zzwFNaGcx4gD_5-V<~(*6a;`lTS%Hjj5v=U<u^GS0ZD`(ISvI_}QshS<E$P04|1pI%
+zg${gnWvjQ7hCD&8NV)b<tvS7yY&qE{t65{bGv*m{vl(-<J??e;W+=i*Z$`8G0^^_X
+zu9LIN{;}v{{oT!4J9o`_PTUzhBi^sG$U3PTm_ptlN6b36=+`wT@a&>~ksk%fk9U!!
+z3VPKeN7~`VivxPgj=%Pj9lx0P1!*FCMRt6~^ScAnn`4k0Pd%`-dGn#!IVUM!gPeKF
+zyR2F8dkQ(S5_wT@a<iu(uF#YfTagXL$O(1S<=N_&6|PWxgp7yd!`psr>T|3Y3hl$7
+ztI%Hhpb6ThFa~XesRS$ZPKLJGvR(ttPeb3i&^J74q9cOzQLI7CAeMDsow4j2qs5F<
+z)*QH(Ova{WO=cVqcUY_=@GYj0#yE}{$sVd?N0N+bLJRFwt{kV}Cj0QEoN|qJv`=ST
+zV-K}09p5Ut=pM_!&drQZ(X*_qpUIq~hNNE<J<Aq&w-q?F>FF1(*Ei&r4%S)<A5s@p
+zOqrveZ<zT7r<>9*YPLcLIbU>>=0c7?COD8*x<07xbgb<;=I0cfrn(E_wHF^Gt$Gx9
+zVOjb$%H28VX8a6Y>8I#Sv(TM>f(~^%I@xXbAZ|ssx&<984<E$M+=~_JzZdKBy^7|&
+zLP_Y*)G7A}-61jd;Ljw+*EmaJ?7`b5X5Y)L5@&G#kHqNSxe{k{|Bu8u-2WqSF8BXP
+z%vxf$#P@UmkHjAC|B<+o`+p>!#r;1Lqn{fR7a85xOFYNuo+vSEl-Ejpm(e{z;-yCS
+zIEkP1;}^#LN4)pGKWNkd6@3k%M-M{34596z(7=j*X+ysZgEn?(6b`K-pjjmPWuL~2
+zwU#>T2<{kq>A~DE=7Z=0BU$usp-tG;=`Bgy)(l2Re<KEaM4_7x|2K4X)|nbvXBw2s
+z-V>M6y_7SEa>q|8{W2L_Y#{5f#vqrYbez^Ad-Pnca)%q<Oqzy0&AlOo(BOnVFh$yT
+z7td|j0ao@VG$HqTke?4BgRep^P1Xm>J(3H{+2bl_{)C3I55a<cJ&>|DkjGl`Fn7hq
+zI}W_oSSdbsIrk*CaFEo+y!0Bf?gV~6xo1(z+9)SBwNqCMrz58esndylq?5mce6Mo<
+zOPaEEZUKiR_Dde)o)z&2$z35+*aMx+-ewoyvB?}Ee$mph)_rr!IB&(?9T)o%vA=sL
+z<1S4$_wI;oBHxg8a=D*R=7J>ZP{_j$>}>Y^HerW*4`D-PGZz$MYbP@o)b=%+-N=j#
+z!jO|&J(Es8<tdDN&$BA-eNUlHH5W2papttM5PPfuUWm8Gct7p$;|KKrrcuGZ=dcj&
+zV1y3yXsdBelDYm+3Xc`S$ERtp*n~1Sm5-&4(z&h0+@+`65*!xJ6;Gy5;@Q6)U&`5V
+zXr6}8S!{HB+1%aOmsj^LBWuH1;PeG^wA3BI={0aF9hKf<(3j`ZREzj(_kxR)^#VKg
+zaVg`6O?L~0F5)W=(*~J73ek;htQ*K(h<4^l_7650ep^-M$^!gnGJhAEx{)${;j&lN
+zhED_i$SZe07}%rii94(OzHp~f3y=S8)8Ogsb1hAo+$i5I8k^l%M*oz9M-k_##IMzd
+zeJ#(j2VVAbwA0r!khyi7yPl7&xr=YOEyElqfXkX=aMbk<IS(*{JtF1o%UnyyCL|NA
+zgjDv6M5u^^hbhN;eqBh}!q#Dgm)W=QGJ7{}G@pk#Lgy}QJ;mDfsiYx}Q%hWq2g=5@
+zE+DOgJ~+&pT*%;|jyu`cE_WF99Xy6L<uQ(^5R0>JLMm&;V@MBmzD&9IDJODSc)Tdr
+zH(rGA49*VDpUe5PH@8>z;NSX~`$y!CNOR7YyB~QLyZtzR7uoyW&Yq7Q=&%RagW!ZO
+zGwF|4X+tM`kitGx;Ro5*7GH*bgC8KDF|)7Kw^wW`->YCgn@&8OvjP>=Kl1tQmC`>2
+zd}k$L3*i9z%@q9eAJAWk4_A+5Je|FP?-w(cwuWoYT6i#Vy3s1JoNpIDgq&&nZEbAV
+z$Hy#<?Fp*;1oq$`!n?*Fz&6Wwa`pzCZLCSy`BpOF1C4viz;zm9O!jST5q%7Nv+-x;
+z<998F7pH;eJn)@@t~vtx%md#P{75Sqqgx0S@ZV&7<eli})9?e!9?x3V)<j1y`8EC%
+z_^=rJXf+{|Jv&+Kb17zhP55&!ILmkNBVPKB+*=v=&Q!)lfF7rzLpJm%)vQx9;oU@^
+z4{TvE{US6-@cX~=kzHSeZW??(2w(TT*c9L`bP@g4_SeTAPtjryp5|`UeDGsWRNjZ|
+z6P${DQN~#su`Slpo|X9K1b@Lj!Q3P3b|kWo$ZhWN<t&G}hn6+1q<?b%1-g4ac1b$C
+zAwG(8$equzF(cu<-tVH*+r9-m&R%xLCNc$mmv49($AyvXN1-noH?Gc2f^X#h&7$j#
+z7sdBC=jW3~4uNNuB3rtKsqTTSV=ZCa-pl-4OuE<;!q0N==o-dq5YLn2ew|zT+V)B-
+z&vF;4+}$AGlIIBa4;hr(M{rLV>8Q7HhXHm8P7$ZUoOO4!+Td>S`5oQBt>`6gnahY5
+zkoL<ccGab$8=<F&j-4^sH%G|4@WC+d@Znnx7VE*`?D2e1w|m0~Qwh?q!sjK#v*GhZ
+z@Yu$l>a9r$j@8sJcdxB(D<m#-1ok4C{VuYVGsE1`+}(ly>7zdC#fEgZ!<>_#Ri|BD
+zwDZmWj02&8*l%+8>b-NPG=}@>(kIH}So11$<^0W8cJ6=$ZvE?Hxl7PhN`c>n&f^-H
+zeo=JJueeM69DbGd;p*Zz`tJ0JU*={QLy&o#xg5N`(#aWtX*(`NC6L#~oNrl^=v@7i
+zvR0jTlw89)G3%kLe^S~i?b*UUGii_PU(8^SP9`*Sb0$a`^o47<sdpB>2A`E*-5L+C
+zyUQ1GpX&(LR5=&Kb9zvOb0uko+!3~S5b5Z!g%T%*JGGITvxxia<bLTQDMy-=OW|7~
+z^po*p!zuczsb>%J*{E%EuWo&aHOq6%f3g>AN9|9$3Mi{lRuj9FXVH^g^pE(~C#zJ)
+zn)5y5oj0)_g5GYS?stb97mH$w92rUT9fz3ngm$0fk2<HvrtsgAL{C@Y2lu4=?$@kk
+z|LxB;?$_i!!F*<qDbM>42|UbvE;gSBna?`U9{dE7XY0Y9yd32#n`u7#%D($&f&0qV
+zn$Nzn3Fb3*b4vZMaz=-_YZv@r?x*-7bVdYoo6KYD7$YLv-X#P@2IWL7Sg~H_u}@fY
+z4let6;!pzTIL>Zk&%ieB*P6t;#6!zJp7`>GA)c3yxN}~9X-m%iWzS5!leEJf^*Oun
+z@w_K#aSL<KTuAkVzLV-%7xz@of<wb{LXYgq*~UJ=KOIWV*+#h=N}rkdI&w(nsy&?N
+zE_|sc?^fAYq7Odk1b5N5wsNn|gL=%tG~P3LwqW}w;OlC@E}fzeWK0e8dI=w*LuCc;
+zohbJ%4JE$s|Fn1R@ljRRqd#XR33-$7G6bB-12Gv$BtSsan3<r61P&0bTCtJ`NFFfA
+zqpcP(FO<jd3fQ93Hi19|1dG*Lr$Py!{?v#zqWH7gl7!bJ!z-egiD2$`&CJ0O?QQ$}
+z+&}L9d~QCUlXLc-{akzPwbx#It+hF8cmq3uH$P0$UT3fP9DBg6>;a$TeX6s?zJ%{L
+zd2f|(o|BgzvTwOG!~O<)xF^`Z%?z%*Mf|Ur)xPdZY!=0b&zC(p6N|83KGV~>_lpQC
+z_Ye4Zoc)Gt9Ifz{8+t2G6>7dXn{tg~y@a7n!Usus4dE_iFvZ|WXSUV(H8f&6vKlvM
+z1KQCwdB2x20vEN9o}0ghxoAKJv!A*30`bRruVyZnSSD<roqp%`gM_hH-yO_+4q-md
+zp`QO@-kxKQ%Dh~?`cljd%+d4EVr<3`(<puBv7Y~d^(5~=5;{FeCb7-w4et=c_Za+c
+z0XwhFP8n}m+hxtnJ5XR+!0&nC3&>MoikUFg9FtRs&e|~3uyM*B1wLvRW%j1su@>y}
+z;7g_w&fq&1{$#i%!(=rKGc{oIZk~efIcu-f-4Qp>lwp}^>PfpU(3iZN>r5)TyCW<k
+zOd0PCHh=Krf<01iA9Nfu!iSqa_;Ehr0#nVnUS`Rk5x>AR!rP7!ruo!&S2#R>67|13
+zjC!FdNyAO^-lL7Qp%?ao!`NR)|1;1Rol4v~@=P5UWUe7@0pBn3<R@jAjw8Pto|9mj
+z$MXtfUV={a>13<t9R4@5IpbY!Q1ViPYvZ>Yl+m?`-}>2!pdT{7mLt~*2d720^L@Ea
+zq*s0?etee0_e3DS6W%n}FVk7L$b8q&(y^<+FZvL8lIhnd^MvOLLnrqg&KM&Y58)${
+zlHkLl<AtYbDkr=-(Z_R1xsB0bjysKEjRnig)1+*%1rVMtf4_N;@WQg+&ws+_XH(8M
+z_sjXqJ0r0vPh^agy~-zZ_ax#gthh_g7l9-BTz!?1KM%1wW$hHcu}ox&h9r|aTxlw1
+z&rrhtwmcCY8#;+B>Fx>0suF+)cK++43eYd)S)rEyLG+O}i`^?}U&mL{u1cjw<Zf~<
+zSS06z$bgGJyY7lVC$Z=Gu0N;2(0yn;yvh&xa}piNa`-#;m)`TK_5eT22Kp{KG0D6Q
+zz(D+E$i5+^0ozsh4dIDJhrJG+^(bU9b^DV{u1QsS#Z#V}uZEVf4j`T2cNIOYFe__5
+zun4~~)s)}Mws$CLt?&*JtO*G`>e@on)4i0ZD$=ax0)uUDp#@*3@wUCT>r}JowF<vb
+zU{Lqw_fq$spslhuGXIG4I=*GymOX{=FQWfi&pxauCdyn$n+q-KUg7DbPAOM-5o9R4
+zMP_3_A69Q~VoD)?nc%JEH{?DA-@reSKULaxyY2Ek+NOk-zzd-lo5)&6dt{HSx1)^j
+zf_}EWa{eW6u^Bi7?^<Z0AK2xI4x6mqR^qMf=Vh;bf;<NF#)|MSD{WO0@yA76f)zU|
+z`Yvh2r&s~7(7(B(c(3gB8!6kxxrgiv!`{F?lzCO07gQs5Nu`BBHAgwS&w)n1!@01T
+z{YEQ$M%lAAhI{R;8U>FFcm&_QxDJmjV~hXwy&@|qw8$O^`fP~Hji>K|+pZ{OWVz7Z
+z807Ep&9$_ngmlZ^tc{obcp`X`*dY6P9@;IqBV~puPv_nF>9+Zaz*qXQi?#?2M>pVZ
+ziIXyFk^2gNS;`r$v=iOuKEk7wvA>XgMk>5o8T*T&?1w}qTEJ7q6V80eMP_|^s@UaN
+z{~&veBHPhhX4o2T5kCD1_8CRU0+#S3v&R_39z*sX`hH_(<<VOns%*GL_8fX#HG2@@
+z@ArGxGW5lM)qVFf=od}I2NQbh>$X#m*xXyOH+YY=vyioOEal%O`<Ugm6K(WaY~<_y
+zfi4DXvx5Gm1sd0gd|iARKxe#X$13R!$YBdO&zJfopU|pi{EGhyIvP%%A-3=4(RBj8
+zo5v^nPK9TdGmb>YRd{6;T9nARR!X_RTj*o4z?yL@MJ~6TaTB;lFo%Y~e@|r3XO_L*
+z0Av+>%N`|%Z?8@dzl+~$@hypeWQX97_;k?mM`Q&u)`FX%#%pq)XB<nAy_Hg5H+2Y&
+zlXC80TqCiCjjF576WRG`Y+%oDhOcf3nk?g4&jVk$+l`E8$)^2TXV@E^X744sTyj=%
+zs_*`tf9=12r<}bDUv&~&2>2B3uRJfpr+mP3*YV%k?>@fO{wDIDtvshb%-3R$<ZBr`
+zc|50{F3@70MK6^nkLT2@En3W<TeJ+GJf6;!P0_RNPq6p1Y>HmXdo=G;10T|U#QV*G
+z3$z&1Ol|AHh1#jODcbJBAnlE~+qIJepVLB21@Le)wcwY7=58JMJ8i4*L+IC)BX3Fs
+z#xhqO0vBM?&Y70k23*)@3S2UQOEhqq1DqA)&}V_m&X5R)+Yr$x{ETiRA#f9TiEpN8
+z<lbeBv(9&j?vVImOJZ!s^5n3murl9XXAe|Q8A3<rFb-$21O6QR^6o2A@=Y3cz~W1A
+zXGpjs4IGL<-$?YXWWOuxO<k~0|7vs8ft{k?AbJi(JUQ|mXVYwPW3>w8N-}3QQCB&8
+zQ;~OxT_Ji7je?guC_4ds5xf)~hg{k!cq#buJhV*kvILtb!Ie_*<{<4H3M_Kf&_>a#
+z6@8l|))*ZZ#a|BRJdQiT#dct%P`1#U1n_VZ<rbT)&N&m5z02_TkBoY+tWob$X7O-j
+zvl2Jl7bi44LC(8}tIl9xD&MkRi2g!3abHZHjLcU<_B#m~@I++6xyZ>UASb^Q8S!{z
+z#djblA2$ctu~$wmc)L;!bxZ<w0>3NzYv8NE=ezoA*SH(N57`HaU3DbsC7;)}TJ#mk
+zQz`NW^69!mI-FJdD11x>df@%Zf3^Sn@cXQ(eULMYJo+PWEm!upUFC<v)NrqV`{$tr
+zvwvpw%mMD%tR1q45ji6IYK`5%TI7i7v}q0P+07$5LCwe!#a{0m?NQLj6k9!+^G9h%
+z0_oppyzndAxJ&Kn)oH6>Opx7m)cMDx9Q=2K@3X11TyP)Qi`-E7>{V}D8q=ZUzegWu
+z68I;2Zc<MJb;kI0-3(h|CM#QFdM5Mcth=Y^Xo|ijatyC-RC8GNu9m2(odw{a==oOA
+zCeibK@9h-FdtnicLxQ3llT@G1uN~b?(YI?rHecbVk=g$C<*H%1rNAbeHkJW5X{YG=
+zihfL5P=sSB?bB$R@MgP!O&x7KXY=_X{a0;lppE<eZL9@u!gsCWta}3Xq4;%ee4hIO
+zh9F~`P5XqlR?t4HzkLP3Z6EVR&Pj!qlt9Df-VKqX2n`qc*bp@wIedhBGyJ9nnV86)
+zbNH4uRrHT!eUN)Jq>g-Ogsj;zCj)r^@A?l<9Ty`qXmrP^Q|P^%V^zTKo&ise4)*ie
+zQT-e%;IoCVmbI&u@m(I?&k^qDyM?}a&tdVKzXD$5ZSEsbD}8)+Xd-w-nPR&ueYAl~
+zvhS-3?~5NuWC8(qB80_om7lDKa!w7*Wt|tDURmS4>nY=*&k<e5Epuc#w5S4qkNcS;
+z@8HW7t)iM$=)3vkda{m3>{x@na+R#*lqEL*&3s?2<F*AIH<^b*-(+2sdD}>tq3BeG
+z-G@Ii=9<|3MPOsu2#ueO{I{0!ilA9S)5Vu@8c#NI=$wp6UG>0a7ksPiUq#NaYCHQ^
+z_NpRZsACOm;V~dzSPg$Onf?xgzc~coA@lGUGE|v|!Owo5w>bgta}wT1=Vea7-<*WM
+zk-21q{|SQsF|PB?UEy!UCaD1Ymh+Z0XrJC5k>jtSO>1eB$na$ziA-NbhM&YUn|YL`
+zMmsc~gEi%8=(=}^4P>AU`gN}iS~1r%wk^PICuLemBkR-3x8di|rLUw+iC;-Q)qD#c
+ziXQ~%$zH42YIDXWaiW7d9h?_G%wn_M;-3RT$0B#;dVMYlElCD9b-RFr%nA6^xl!Pa
+z9T*BN^Xku{H*m!^fNz0~(6N2siqJ9XYm}c(l+iz-6XonTYk4*aPSvRMN`YBBcNdDD
+z|MX2gy|ipX2)6lzCoB%StFc!_-t;%Z=B>D{BCj-KMSKKjg2?^LWbVk^HIG!CqRSYu
+zjkagt&w_8EF{`N?J#yAO^d@-3hnB!>6OZuD3id4m>wI8Z$J~{9BX}N1y;ANFa4*~s
+zk1F{8f4592N9e&O%DlQB!Fee=7hDd106gbga7NbRKGZ9Ib`!a8EOLg`<M`yc`8uzb
+z9~BfG@ze5kB0Fz=!g^^Jek2d_=4>uK2V0Pwfr-&oPoNn^`@K8^uo1b9lp}LyHDw9^
+z&;VYnWbWuZkkG6g9{udl&DoUDFbCr!Wr^Or_{&I#H<-&ak*6FyPs*6=^?^R!`#rJi
+zEcR5>)t=beP3#glC8LWQ^#!(d7kZ421ZQL|PUo5H#hb_-4bU6Gn@z0AvIno@t}USn
+zLFg^aJighk4m@rz<gBp;eqL~@61dfZQw8`k+zqYJ+ccT>%;xd6!`CKX`+RNk*$?{L
+zgf4B==d`JVHq8@RV}zFvKEv8`9vY|^8nRm0e;iO7vXD)6B%@O{h_)mQJce%A7CU!J
+z+_E1&bicnXoABAV%F8eO@V%DtcUx0K!PS1yGtqm$hI?3qhj6mj1jezU;O&jZ_}t@{
+zyEn)gdc!x}8$|EBk$H&T)KobmE#a(T0_V;$ujPEm0bN-MEtzu`y$kTgj{GBm`MjT}
+zim{b_ww!Az__da~EwVJBu`(B<OUhnd&6#On9@$^&XQpP^kAgSCI~KDZn#cP1$3o7&
+zbzX55ydv_Q2-&-^_C-V(BN{`&r&P6n?#jQlJ)(k3!bh{-#>#pt@@tt7f=ez#-w45X
+z2mLFVK>6@WvX%<3G(_#^<x7QElC??pclz3t4^JR#QyF-m^K1o_H{DNT0@vb318XsD
+z5FAdR-c6*Fb>1QU8poOsPh7kXpEb<6(#^i}<O9eMEn$7Vd;3DZrA=Nw8~Kf_)v^Z^
+zepqOylqq%pvwK2wflU;9+u6Xwp+-d@4=NMb4MDEA3m;l%uwhJNKKXd@sK#<t?ZB?_
+z?ufF-)`@+u@Io>V#K+p&H-|d5#`^dn_}^G1#JcNW@kCYZf$Kg?u>UUhz|Ly)l=ibP
+z*7+onCzq?-0mvNs4R|YiY0<MEV*BpC_=oq>eckz;K41NTwk%$q^F7MEltejuGFn9T
+zyZzIzW8T4G!4U3c5?eaKdD#P4Rr8Tz<aisw+kE6YqSq&3!3nvmMr3(%1}|r{;1Bn9
+zaRVi~0Ny=LvE|iLbQy&Q6TjF8qzq(1LNoJ4zJqK@?x*@klvl3@SG==LlHZVNyQ~D|
+zm_yl@6{BzcvZSBDoeENSlGXW$yl=8Pe<tzBm!urgrGM97j+CKNMlm`?;`c&DuSoQb
+z^ly=GNnJ`xfl2BRoo?x$oOQcWp2;gfzFE8%*&b(nA`_EyM3I3Oh6@kKd6R_YyoY)h
+zQK!hlq)yRAS}tv4?=_kCc*W{m9$Del1rJ@kEgZq|ywHs0@nM{$D9kgF{h<5pl(O>E
+zmA!KQBYDEu*GhQ;W8rVjiB@ku$&>$$viD(sI!RNE?bmFn6ZzEe!1yl3`H;kqvO0(I
+zmObDD5{|bzQ+P|>!X(A>6TYQRZ+$BD-M;Mp;#(Exy^@x3zLVdi9VJQli$-20`b)ac
+zpWEoW<eNy^{|W4d2Eq;<E%D_84fD2T6yG8*wJ|2GGYmbY9-(`({woPSI2>X<4sAw9
+z>>I^7g!JF*2lw7xM|?iAOmF^xZ>ys0H4)a^t&g`VbeJ)gu?-4rU%a|k>;XiMii~uv
+z;H{bno|4W&x=`g2FAfwN(3h8V?60Lx@pYn?8Opw2#yil~OWOQz<H&GjZwEBsd;PqL
+zu_0ccm(N3wi$zc8-<+49kyqOKHz^~@>XC2S=@HvP-fQ>M-^6ci6V~Qzi}l(jyc-Gb
+zW1ArR_bciAc6l-%p~GIEaK-gsPiaLy+Cchc%tI-^*rYiBLcTz{1kJH1*cK$RUd|!y
+z7hW3F+amf`;y+k?1%FIDdobGA+al@o_$K0A-t>KTEDKRQ>+xF<2<PwJ3#j0ioILp<
+z-2cZrP#>-|^82=9(w4q4&=B&;*kc6p)H1op+P^l|8PG}OTus);ggD=MvFw{=45GjX
+z(cLX&eUvjE8~jrlYojj9)a{vU(8z4oM}_gb+MY>xJ+Wh|^sZyywPR9(te$87jW)0R
+zzpTx(X>)gV5O=>vB3Ft+z7&m|sVDNL7<3F{vAZ;i{UJ6is-^hx#p^>8gKChAy<CVc
+zU<u<Ou(~*+>e*1>EBB-dJ{*nk-6#BtqWrOfcyvg16obpJ^i*Chho?AvkCK|pz966R
+z+J@arIkE$_ukG?DNkKJVfm6wh-LalNy9v2pcpPO&x;plJotz(wjl)H3GX7koG`)6E
+zY1(s4Y5D@4nTy=_+}xugtA)FXo3UxCt5%xiF5gz3P4(PeyCtD#&X$D9iT_=IZ7q7s
+zYY$@Ec5w2s9t~OfE3t#<Y_{LVBQ_ZY1DoyEfivta+^y6cQITa4{ETSGsvD~`Z7Ncl
+z6!ej~FArU0wP{nb+9WoziIRqQ-9geE^Q9RmX&j5@Y?FM|Ke>dj$Bv4n)=4&=LLMXM
+z)^)}QFDXx0Cna-!E$zLHxFEhO&^b?BQl}kUQ9JQi&xR};GK7ohmdjnnR`{})$Er<=
+z5gitTGOv#BO+{)`0q0%$%koVLk@=>}j6+@Z{g)(f#go=a3gsp&y77{Jr*R_uxbVf}
+zc}jS~>(=C*=DbDrljULP9bzlFD|UH&d928GR>jZ3*XlmCcUgYZgkO{$aKz7vZj9e`
+zC}O~_Z@M!V@VzP#y)xk$C#k8Yk)1^{Pega~i^)^LrzzmoWbjJ^&n6+ioX8#bL4Lj7
+z@7joFD+aI5mC!G_e=#UQcpAfwB-(fZUI{tDQ}sy_*Jp>1{`9sSM@D}gzYpdKv@yJu
+zzNBE=wF&%5{O?GwZP#YLbCyKanBlpWEd4sBJ{#Kz=;WioD}nqk@xHw1hxaB=Cs<Rz
+zqzz)fD)cB6oEQ323B8bgfbi(skadp7=W=Mr;=?5dWLWq=T7Yiq@+Xx}p&i1%N!lTd
+z;datqQ*PMUpR^b8iGAl|VH<Da`*nZ+TG-#9ZwuY+Yx%Uhdjn<7d&<z?u>hayEsWnk
+z<EQ_VJ1@J(#x#xp>&+kG3(C@I47RvtsU8n)5xwBhzH<MevSS;*!4^!hrY@kpwT$u4
+zAGfX(8d>mo-;G7y@#)8Xl>K*{MBjTRcbqrV)@Mm8=gt?GQeL&{nazHvI~*ISKk+7B
+z-R^_g^B;2VTi$o0tJ>yKux-M&(Xxhd*!B71!{N{y?ZV>2=VIe`2p#X>?)fR)73Bc#
+zJI_9LSnhF5SRAoYg<ou8FDiaSj-flz5Un_Zu>A<ecK~{H9Z!Z@)1F&do_3ox(KM5X
+z`}FLC6zgT~KyuXceLLSd=m)Y7NU#4aIXx$|F1m=PD(1<a^)X9(2J<_5DABilm>iw+
+zVSTjdqXfVEkoT^jt<0<7M{c?l9EpD`bU+Vs=5gKH&C}()H7K%jXmyM=&8s7Zf7JT5
+z*=Z6k!Z%Y6dZg8%O4@$pc*3`5tFi7)%<+N{Xfia>`Vw&Jht6%S4^Cx`>=l4fKKk74
+zz+qKLA4mHLRqoYkij3{!i0<3RQH6XljP<*D0r88KjTIfnno2dOW+ymx=VNbgJoKWm
+zCJ30GS)+PZ6(~(>v5~7`U)>`ksKx=je+;bO+;6N|4P4If994tdcexfFo_uN1Ve!w^
+zI$gy-L!XHAi&T&C@x_PV02gD_2#3fq_Hl3N3GVUu6F&ayxP!p@*y6*%(Dc^1s>jeP
+zsK$F&2>10otIYcCg?m-c+vsDg!k@!ogVE9UlEE1kQX5~2FV2pitDX$XE@N!l>WOF1
+z{1$gdY%#`m?xQ`&nG+YVM_h>A#9>3Y!(F6$M91PD^Pe^M&8lY}@nwcs#{<;!FyF3E
+z;Z;(tUHz_&(~2p_Rj+!G4L1#KGS*zGugDrmybGPo+NFh`n@qbkSFOQ$7y0VKZC%B*
+zt$Drbd7SiOci-N_msirKm|oOAHO~6&Zzcb|2B+K=UCbTlhp2n8=_Re4r>X*fO3=cN
+z4XQ`<d0fEhsIi~>OWKy+Vyx*{T9M@%7^l5R8DGzh-8GHx*2<|}_tKYq@@EltEiyQd
+z^835yzi5(wJAHM%raE0~Y@RRIS7dEA{ZY&0_x6t!PbuRun(x<)G2DXzoR|-Fl(B5I
+z%l_Et4*R=&51?<yHmdmP%<DWm`l5X=PdPrZ)|p<`zTo$RqrbF2&b!q7npVP7#xs{^
+z0C6_j6*cmr{gnZ$wcliZW&g^&Pdm$V#-V!7KrfENTeX<tv?j{<n0Dlk{=)uC`uYOj
+zkI<h-1updeGsd=+bf&mv+BVvMESq(9REzyS>BolJ_>VJN?6t;N_oL=G?Jd%^k5--S
+z$t&<>)z4iG%-fO~)A$N430Sp1r#jn!%XFom`})zX_O^P$l(CQSVEX+i_JJZ7a1&Qf
+zT=N3zqRs6^HqU9^Ey%Oa!cUx)Je2=q+R%KB;*oaL5?1JUGvC?d-O2ZvGS$;U*vxNd
+z7}IUWshzFms;8B>Khc--&}%buc{P35Nw_U}dHgxbET$c8X4;m#I{qulX)_x5u85DM
+ze{Ek&d{z8W>S(**YkxO)VM^Z4PpzJ>fOXra#5-)B$dRY*p}=Jg<9I%|A}fLS!-Nm>
+z2#iX3&!Dbj)Y0x1xK+j*uosI17Orc5uk|10v7hJNevIGBte!^F2lKmub`<m7OuoPJ
+zb|*WKO`6>9>8jIh9Dpohz>Y=W_k_%2_7e`pQ#h*CzP|rzEtGIl#<Z@OQO)-J%x1fH
+zEYJ%)VKnZj8ZoV_ZG`GPR&MiLm|l_9yZ;K!_j^xw$5O=;7x%PQHEdc}bG_|yhlBec
+zYGv(-+;JLxySAHYU)(eP^hWoO!M(5Wg?q}6*B7Q$WVK}j6B&Ep-J3q7fXD4O+dSv7
+zA+8kol-WG)kF6dV({|F88-m@xua50}Gj5d@dF?hWiYJ;Uls@<7ImcQjKCa3QG48YQ
+zS|#KYd~Wf^^>=rTRy{qa$Lm)OA231uF1{$s4N>mn=$du$ZB_@k6B&CMyI%Yr%+r>u
+zc*pw9xO=p=jlQu?jjPgRT-r8B_*u#baktf~PT8kPpSleL+)HVbi!nXGc&z68UEZ!^
+z+yTXyHutc3Tx*~M$-hGPC1%HrQOE5rhlH1dw~AY6m|;Y2m)HuPybC(BUUi-v`MLeS
+zGC#NHj67j~BJ+e@=*dLj`hwsoaCe<koLpJI<7dp%6U>io)l)mqV0)SX4CG$w4}h=C
+z0W*Elc&ofOXXJJn!GS2gg~m#m<4u3iT-+Vw8f|k%jP%$&OKq3;aVB^gKD|1wnm#Ry
+z?}S#!ns<EkX?x<xvvw!ty+!||?`C7T8-HR>88b8f3(ld>ToG64E!%92c5jMXt33f-
+zImhqah6s26OppDoQD?m{zqqs^YhNbc*sQbxyP1^R)>~k_CjNEPD_R@01b?ob>xn-<
+zV42oDq9Usc8nA_M8Zg_2&#C714Oz9UHDmja)e__G(-w^S!oGQ!wQCaXdy8~Q1FE$C
+zz;(+=V1AT-(hj+ct_A$e8Fo+Cskrr8%bK8F(x(@0JfulG_u;?icJgl-utZZcPup9$
+zKP#z!4)h`doDM?2M1gm~UQ^O?SI$@9an7(ix>Dmf;sWmQKG<_IM%;BKcVM~Tw~h~}
+z$l3yYPsBaw#ZkG7tDSY>Wc-s_EBhc>8&2Idb(h-<r%-oWz0GqRKYkveBhb<PwC|+%
+zw{Z6fb48Zmve<*1l0MSb+rbSNbRaZ-oc83kJ2lq`1Nil1{8NncL16Ammhi6_gCO^H
+z;D~FV4;HN>TkV6%?^>fcw;88&mc}j7#!}WvbTW@;H)P2iG9&AHFz(k{73)r-;3IF>
+zbG7kLjyh>~T_7L0cT|aYCsR%i&l9w%aM<{+>-o-#ds0goBrpwgSKf3;%Z^{7wGN-y
+zbv(BrD}s2zpRFU0f#=8U)wFvm_?R<H>uQG{h+ebHp*RPRJY{!XR~z3_kKYZ!w*f}R
+z(dw+HZ{nA(iT7W54)LT9+@$U2{S|ccecorlm%?EWcAZ7H_}o&?z$wQ)85t1s&{b`4
+zW`m<HbcL%%JlM6A`jbZ;vrC$6gUP*K;0SKIa;?s!5mUNO0k_%oZ4CT`q!HR9zVTeW
+zX^+|FOd39|YY%g#nszUtZb=h2>Xdzo%(1b+f2qy0f%w%tt<c=9;8wXY)a_c7<9rra
+z6;@5|`X%r4)FF8%kuQ(5!dFP%WAF&i@LPMf&3THv``FXFUb8uSGQSMfle-$BQ-fJ^
+z`jJ=Czsnqo8TF+-b99&813YRa{c|>_&>2I;l&)stgwK$=KH=SZgX(eh_SH3+a3yUK
+zo@6TTZiT${Hs?9kht1^u6>;l%B<~s8cud;)8Z?c1^WYCEM>g9lz>|zoU3QT@xTf2j
+z&k}B}n$oo^^P+v>Xpdd;3O(M%9CyJRxJKBV2G*g9fuY);uMO3TWc~D}iFBX7ncrA{
+zToJU7c~R+&?|~09!;a0wZ)I&)MqaQ_@WzL^Kgm32Z-0q(>6q2o%D8+r>YV-l(dX=&
+z<Cbbx(qywHw4al4&+Qr%|4S`+z>``I@jJlf-}PUIuF_iV{DOw8juGG-`jLsOZ`JYD
+zngJSm$AAr5O#D>M_51^=pWl(Y>jFL-Hpk_VXPoxa{tswVyyY{$k4oLST_-o(woCev
+zZRqKqO1^}oNnLsU@6^5+aF=$9c`Wqyr2!9W7odTsl9w_^jqc{8`@7oRHfJR|Q=Oza
+z%3N<V<~Wa`KXv@BhOAS_AI7NRmbR~L^wH*A5*MtUz=r$GdYkhWiN8Snr#5GB|6uK8
+zT!?mke2jLh#BU^ijm^0>zLz#HzArS>s123)4a7UJA&gVB4(7wLu{lokLoDsJHfP%!
+zt21%n^%^(EXhzd@8fUAPGrfst{Za-F(qasu7T1Uz=SymD%b9&vr;R!2P$Mj-lb?=%
+z(rB{$UJbLfCFeNLIFJd#?{H>qk@Y5>a<~iDd1k;^=LFSY@y1WLdC+~Zv{mOg6Ts6$
+ze4`s?!S9tNRgJZD^d9T{dNljbyL(RV&Q+PyHqT84qosp6bnG>oGgXbZ6tYJ>2cJ92
+z(2w*vPGwtyww*Q%l62s|vTc|>+0ft85s~9`#uywNd|FQ4o8wG0sFseGY|d3mv?Ut<
+zf`<%ImRBMTjs)%!>`;1Jdb2k}@7fY!h@~x2mT)E9g1(t0^2}q0T^FqMA;J<BR*}aY
+z1(tBm_ginUc^cJF%Zt#}mJv2jF>MG-toT4=IYN6xuCZ-!_{J3>*3V1T70<fsbDZaM
+zZJrgJ%iV+wuh|&9qdi;o{Dr;Og=FTYQT1$N@9Sc3=gS+laeGK#$FBB8hc6CLJ-5(4
+zPjA)J6`^{*VgKXmRy?kka-5gG;;v2FHeT{hBmQ2SXS{+xI`($1+8igga2DB1rQnz9
+zPRf8+@oZ!7>H1nBU2li$F2d~LMQ?Z8$zL39hp%=$ckT9V>_hLAbnw*6l6gNjV7urV
+zx>&Qgo215UP~D-}3Bv1m8uFC8MIJE(xr%Fn&C?KKO-t%&O{@JCI?0cRZgeeTy+iNk
+z=}6i&*XF5?9N?&t@1NT|OL-goI>{%XKQ7h=>Axc)eB&fJ`v+cOVc{EhhK6tSwh_Oj
+z=<=q8F7CVWl+~Ix@1ycG(Ji}qf;CNSGDb9^Q-to5d73p%?oJ7%{24*ky*FY9@pJ4h
+zVpfbaJ<eH5{7h?F-il1qua^xrZNb)RB|Zs%TGZG4_Z4GI_e6{`eepma^C@d@^TWBZ
+z<~J4un_ur8V&0H%P3!o1y!qs`{^oTzWtuKv|8YwEy;?F&ui*dnnG}2{V{@@Ebhv5B
+zje||YdH-}pvT4DJMAMrOD&~wL#oU!L$~3?-#`M$_4iq0WnE&{pY93Q$FfVz_Xx=)}
+zXg(QdFvpHFn7_hX{HgmCbKH=dO)(EC<_~ThX&OPDPg(|J`;lpS3ftG?Hx4pw$gdna
+ze`4j(UKadH--N&BJ1U2MF}`x>pnjD@H*s$J6lV)}md9*#!AA;w!__cHn<0#Gw|R2a
+z-snSwyDhvMS+7NJOU{o=pl3&oiaV9JSv3fK_xQdQw`-dIO+2`!rx}ZWg5Vqe{48zg
+zD7cv8$eTw=c@Em}5c1qJ`=)PaE_s6ZzMZFe>9p;wU*m__xb~L8gfD<wC$nvywrZP4
+z^bjwe<37q<)w2YAF5)@GlYtB`jyvcg6S;GiCx)ksb^7FCc<WmF$iBpaEaX;fhi~TI
+zoloXGw(jTTac#7D-sCRIKe6vfRQfqYXL0wkw<fwau%>|v7w~OXOuEtN1H8wXGWW7}
+zevBXXTd~#6A$=KlgY`upEJf|<ILG(=^+%&Vs6IOB<UdB*4|Ubqd(|AB^yqqP)Xm6A
+z+Sl7WA@7gSeo<~s`=r`BsTBFht=xYzjr{#<tdssm-W29eeC5$edsy36e_dx!JDO&H
+zre}Xg*Se#Vw&7bXi*@JL-VIq6<lRH?Np_U7C%u=c{r%?OXtPUJXr*ITXb$Q%S6V0C
+z;Hk6!17F8G?})Q^ud`0N_UI6MF8-I_A$;~|y8X9*zrj8kpU0Qq8=(z(KU2Ho@2Pg}
+z{hPIT<SY*!O3}{oeKUN|rNa$bO9{XHQM&fZM=xkEeSE7n|DzkUM?U(!_7S#eN2u@3
+z51-RE92ucK`|b$s$44@?jqhe^J&uglu329_`Ooi;)KZR&(RTCOOCSG5`($19<Rj}U
+zCvSLvu=d)!!|`1|QtPw6a`KDhnT0(4kH){=^33}$X%Bq-Cr$Xwm*4xH_6lu0dE_Ro
+zhV+Z^;XLc(G1|H#!?Y1cMri|=D-*ZDPyB9~GBM=H%i8rvUeS6HCo&k(Ke!*fkUN@0
+z?{*yVmFT#@PkGl7SyzPq)&Xy!*FwLAx0kiyLbA<sae&R^>1~6)+MusC&!w-dp3l(P
+z7a4Km5Ye9+U}^tZ`8vVPRmeRjFMfIB%EgP<KVM{QI*S~z5*oS-+1M)RrVHFng?2uS
+zEPm%}8QYr-QI6Bd1dB41n&Zgg<(%dP`hlKDjTs%J7wCJ2fxEbnmFB15<87QWZ=%IV
+zQ^hCj3$(eJweW<@3HB(R#@HRvi=#J&L`FN#(w_fPtxnN5+lsI6xMbgb5BropZqWhn
+zhA!tqm*q^Ll5;o@Wt?U05!*32GkgKrtOwq+3!eGY(!$PxWrdw%BDg0Wf2`9kWN*J8
+z{{c4gPe*rM(upokVN`#|d$JxG`ZqpXZ0{U{Z2djv&HYP!vh_b#=XFw#<!kD(at5Sz
+z=O1pkHc}J4YSP9oGWKy~8?Py=K;|m4=)XO3bEmXXd{8}B-gf|V-|`JSbSwL;*B#Jz
+zbzsC%wMW@M=v(tkOXG8pC67gZ{2uo@Vb5ew{=|N%5Sg*aiwk3x^i2FPDSH1SH(!#o
+z74Zq0iccx-DH|zcS$3`H$PBQoWSu?(>?Sal&ogGrqI|M#_QsZ7$YI5P$0rYtbT?r8
+zAnO}+?C$i%;Tz8(Ul;ws_oAa6P2ifLsyuDbljUi0e^U%PJju&AqvY(o3Y&AzkIeg{
+ztZ9RgJI}n4_!Q36kxdW!Rd(8bwQ{IR8|5yp<;Z`B&`xQiMeP%jPP-=ZIJgJC5r56Q
+z;02KXSk}_+4%)o~d=s7I$Y^wr8H?!X=pDbOAED8{ew?Qt8N&nn5#z4t`)xl&Uf%*9
+zwbGYkypQvUygr!u(*ryVfuBfNQl18^=e@kFJS|aV_-o74iqIwg@~QH)BTtv7O<k5~
+zTKntrGy^jBKP($$n#nx|OORI|UUt1HB%J#T#wq5?aMiqdg3-LCUy%8r7Gr(`KMNrP
+zt!YzOD`SDfI@Ylf$m<UPpG4&GvZg6FCbO2|lL7n3u{Vt{&9V$PO}P<$6JU2@Wp>&V
+zDd-;q%aDPULw7#~94oTZY~a$Hz)|3ri++ZTvCIt_+X>9m@yOKMz;_wnL&!bfV~hnK
+zWsG;hFJ!Bc?h4LBWt__x=X2~WWsEz3kHWfe99?At@W|lzbF42i##YXvb0ULqgArs_
+zSAzroF%~;J8RH<@rdDOAp(|L^g8q`+uOq%#{!ff$0=iy0PX0ePmW-o~@$`-*<5<CX
+z{?J&uX4yP)_O+cmNX+miHqP}pC;N~5CUfq%n{&tA0q2gp<=k-#aZ7ggt2sExckVbX
+z$an7eOWwnH0`)QEEL6^VMc+Zr8w1ZmlbMf4I=eSid(R4cd(T4UjPy9?qTil{`g|H+
+z>g>MepS4GL-rH)suAGC8_P1vq@9u-aO>N0B_#leq+_o3zx4k*X?ZbI)U-Sd|;X^g3
+z=6=o&$0PgPW;Au81u(krV`}e<&`@bJJ`XJQ^-7b_d;CJ<XF|2yMY*q5|D-eY{n3ul
+z0;T36`UG!tPRbdNNA~ostQB%EV>xp~*C}|%s5~Y5aCf0YP*|wcNSRXJcqLBs^hJ+q
+zd+4D|M=`!IZ>Icx%oTSO_Mqq(Jc>TQ*e5h24-<V5@t>AQ*}CtvFnlpC#}^|y2D`;?
+zS_!@wyF|Z$GyGK5_4#X@t?%J%y?Lp+s{$Pa(LWHsYF>Q<bORE+z8BFuNUq2_w%)d@
+zCAq<;e_&LbTKN|JfbZ!ZV6&dXllUQizj=<Y5uZUb?4pN|!&`I^bbW+^fpzwZfrWPQ
+z)fP(Mn&Hm^bqtKe)m3x;Ur!s^t9Jt{dFwg>qN~tFT%F_5Iol439>TOs;tTEjdI%4E
+ztA{|le@G9Z1zpB2<l<hR4B%xbI(!1RR}QL8VFk9!&A?l97-~f)fw)b_&`}T{W+}xc
+z728#18Bb(^>4>za`o2pISM(A_U($V(3B3}0+HQQ%JNGK7M|6X}n0ya-_apG{Zt(Cf
+z@G%cPf~nX+O_>9pdUXk|;J9B0N^rYsan~?8->;<3Qt05lys!34Eptosio}+}6{2Jc
+z?pC3f)K{r+zC`+Ee3wM`b?k#@P=c*#<sphQI~YH=&=UoEQix3o{K;Mpow?f{Mjf2n
+z0sY^Jp9-P<6B3ms^o?p(J}Um1!yJZ^(n}AOlw8`xJ-Tz)6Q%N7Ep#Rs{vq+h&CxTs
+z_jYDyU3&7MNc)zAp!7H3FE(?B!GV~{p5pg%2I*}4R>&jit3FFe$LCb~X71fBD79RY
+z`u4+v1?obGPWl!2e5(twJLj`rKALn}uNq^7k0y<x&!P+QuoqVQy#CkQ{4fd!MicPW
+z9u900L|+qGG`1{<r=v5HSd6dkV0?=K7i1dV`vp~WtOZ61LCW4-;FA`H&nC`O?_6v<
+z9L{<c3U4a5KtqSI9`bGU+2%Ce_C$G_^kb{+xq%P5%rye<S>AOz(Ij_YO<~>7VISRM
+z4KcTd2AhMZXQp=z<ep2`#432TCn~ekR+1Nc)ilPSDU7>sFE84^Ez9WD4f#He4uHqO
+zSRXt-H~8Q&^k3l4_#WTIok65u3GNj8ai;>@3B(x%JN+T(Pzug$gAZFC)z=}oBR1YU
+zzOfzVe%YzuMw7I^4A_Xz@+#~X?C+#FlAoA<iL?I>Nu%o}RAXb${x*8tz|GoH<i$^d
+zA4S064&F1lSGfqC?E1CUJ!j%8K=AQk%o9CNpwqAforXg2s2&^|giIm{{e^n$B3=h(
+zmHz`gs_*B6+ZI3E{=xh5qVM97%(Z0!c$5O(42cYP2p$#CKEWY$Oz>%iow$S<TP4^x
+z$8x#bE)rb<!KFL#%^nSGN`Zp|yxPfk8agRAyk&9JgG(Z_nZR$y!6$ewFD(D3xbz0N
+zgpJk}Txz@2{l^yMSAtL5xu5A@&95S4211J-^uy(8-rWZc`216`<1}E;X~gGW5bJF)
+z^eqHB*8_SN3f&81y$xr*<!*U!!&Ot87ivu~rHp@W{#UH2&@W45sKD!bQw2T^L??DR
+zWxtj6o4iWy=?Y_i^VVIzyW(e0_lHzL8U>l6=uw4}=DdmyCpsar*7kWI7}TrC6Td`q
+zr$ZaRi7rq+>$HUBx8uZhN*wy0dfZXsy#AV5i}kp_5x0zTS%<v&Xs=V&_FqIRp2Pem
+zdS2bE*<Ty4vE=tsJdN<G;;TZ|mUg4nY4{O-67Z2CzKl}vk0O4IE<smCueY^_aycgq
+z-wyC{l70wr;bUx<$72VF;s4Z1d_N?GO)x9?HI#lg_rR_Tz4J(P#zmi7U@36yNj`y>
+zz-bj}qX|a}pMVbZa(q^C?_N#0aiIIH($rVkKgTA*KZcg2zG^K?-IK@zeY?8?e}*kR
+z@M!>lo)C6}cO0$<#))C6K0j3W;MHNDNPKG#bdbXEqlB+diC0wGN!wJ~mVj^FmF#&F
+z@bl?{#|guik?3RB8p6uT@Ew>SZ8wHllqFGS@dYZn!U97#dEOdV@#-S>#tC;|(}65A
+z?2d|8H<cFe5x;6Ouj)!u_E`CC6aEi<;nY0^><3-ITJ+h<;CDrj)@2N}2+t&InD_=0
+zUn!zTyCdhjdbH{#{0Ll1vR|!7D|>cn^Ny?U28e?X_v_O7*7gbD_?_VTcyRs>aDN<Y
+z`|Yglw=pNiGB<LtakjC}8-CaqC~Nmmz@vO<?KF8qLw_vqXshR5dH1q<e#ARa$9Ssx
+zeI4V_6tOk(=^cvgk-*}4`Y-zSl2`PgXHm|!bU&QnO}1OC+n*n9+n#oN#jBO*q3L!s
+zyU3#vS6Dg+|1GLHzcg*nA>t~qv#A_s-4hru@`9_^>d>LSIvRmtSc-Lf#4ukS;9f@o
+zWh6W@XU`<cui{(u<r4`f;Q!CcJvjR*PuBaZZL<6M`zQR4==U83U!;Er;8XPe-9Z1A
+z1@vz@{d4&Hx9Q*P-=-hvpVZX|ywKV99L1i<NWb2uUXcq=S9`ll_^kw9NcLL>z6IyR
+zCxqDRmLl7b`wA5LYGVz9j(hEjtl&@qduD;%#d~G1<GWYlZR~TxZLFE#sraAF$8L@_
+zv_tg1Csh8hoo+VzJaU)IG3JpDdznlBJJ<`{#g0K>FXN!Yf0G~n-PJwNt&ZP*Y5D-#
+zHxL?rEq+@=YVKjrr0?n8>L>ok)E(QZ&7IdUJ~D@8OuW8Nkvj>_VHb2|OvENj#^emY
+z$+&Pg)Q%g#138Nj+&c%%1pZTq+gvhtkK6|(_*YkQ!yduC%_R?e@v*LC*d810^wJFW
+z^vfBSZpKCCyU5PvzKM3=c$#{|)(Kmx@7X+;1;A3bF;f{2k=a!MyNR^LO@8s|!<m-Y
+zmwSCM6a?6Y<@?7_+EEAHd4AvWyygh&UUa-_BATJ~vE)aFSpYp2yItXVq(2FM`XTw6
+zsjDqqnc7Ys?!m@REX<J~Y~4F#>a%%`_~nwkIVI3K@>xq#_lT`{cC7NE;Ev4kh^t_l
+z4(#-KR`;lVkIZ8k>rH&K{_WMrIv-zJGS)JN+pDL0_bV;H?~BPlVZ0w;+^2z)_oM6V
+z^I?1=<ERAuorfnHhJ8oupL0Ah2m00|7|cgx&!Rux-~PgHt-jy9;RA#X{k&<t;Wr5<
+z1%%%roD&d!k8oi?_yfXK0pTNrHwT3OM)*KL_#cE@1H!F@4cB~I|4G700pWJSIRW9b
+zgbM@0pA)VM2wx<;IUw9c_&`AT8^WytVZ&JJkNdX%5W-0T;c&t^0pV!Eg#qDSgsTF=
+z{RnRk2*(pX5D+#IZVd=05jOPyw*J9{lLEpP!Z`uqbi#!J;o*d<0>YyRZw?6GMEF2J
+z_*TNL0pT3NhWKymA4fPTAUuI^PC!^ATo@3}BU}{_zK8H;UpN3Yzw@d3L&z4qe|k6)
+zVYU3};XeK_yn^@dT7MWjFYjNd|NV7$_gwkZ^KriG{fqNw)YIkr<HP)KY|OoX9)Es+
+za}@k{c>f;p=QsGn+x!XiboqUKHDdqh{nP8^48!}^;LjN059{?Iul4@9{0+fI!uyx*
+z@86f-`1<o#f5YSbzrWhsSKmN?IL7}z?{9ycKm9lU@JfHU+aK2Z;m`JOzY>~!N&o-*
+zKZAo}v(K16w`4{_O2&v$!$;mYYUI#_ArH@*J2WA!aPI7d1ZFRkz?|6<S6HxM=8S~7
+z_JsMFBZg&;8a*>Lp=fr2eOAKHX3k$wLVU)U^kL~42`R-37e2h;rW<Z3@RgoEYwp}x
+zvu7@t`_uVFGt-Oa&beXX+_|%hiVI5YH_V>>vpH!G&!1a5vuI($n9&8J#*8U^XylC<
+z!wWKQe5i0#=IEl~qeqW<D0BFjQ3WFl3WtvxGjhi8RApj`y=><En-V5Yyv<*$qNG1m
+zVlSCqFn@l*qe}Y1nU5?~sF;6LIA^Av5BuDOGt>1pmCW$Qks|%!+59+v=IjFB*NjK)
+z3l`2-(q|S=e`tQeoSD;$XAqiY|7p6vpVJA>C|Fn^dD7?4_2(tqcT$mtf*zgYi!3f!
+zQ0z@Of9~{$3ueqHvCsOp27l9}io&0k%$|`}GQ*p@U`|PqlD?pr<}55IB>P;c_TQcr
+z|2$zLKM5_kGT-zM|NH5yvihg}mDoL3<!4{-{nOuruB7yRT%Di0ffS)RdbK(o(%<*_
+z36Qi=D2h%Wb^5e~IH4JOex0u9@A>>Le>xr1)9LRA`Auk$9@goQ{<cbH{&W~!-Tr6z
+z?P5TFoet{nI3F3jQor7QZ=w7f&m(Qq>(}Y5{?_TNp59-a9#pW~R-{dOetjL$-}(NO
+zdjIwMb@*W?=FOkuPp7XV`a5tP!G7y|@NXqf+BDpsKcScJLw}Fd7ZCsN`a0kbDpUB7
+z{CfNE_AhAq``1@>_-gq7;i~-S{T<Wa_vs6kze2tL{-A<=thauB9UPzR`$d1hyGu{$
+zdtY7u*sJniz3!~lJLWIu>i*C1=hw$)w}0K-eb|@b>h@k87Vw}~a0S2gb@x?&{;TV|
+zI{*9RmA>oszvZw0Er0&Ce)#MBf}US5S8zg-==tyS^BMPjL?nNDdSB@K;Y@xA%&+q)
+z`TqP<{Pq8{{Pq4i^!j)A^JUn5#Ft}=&OrGKxT-is&_&{g`G416dj5Cy2>)BpufPAB
+Wc)jkxq>p{<3$+JE@~!97qyHDYzWwO{
+
+literal 0
+HcmV?d00001
+
+diff --git a/shared/src/main/jniLibs/arm64-v8a/libxcertplay_i2c.so b/shared/src/main/jniLibs/arm64-v8a/libxcertplay_i2c.so
+new file mode 100644
+index 0000000000000000000000000000000000000000..16cf424a060c72662d0263a15c724698d5b80dd0
+GIT binary patch
+literal 6760
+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
+
+literal 0
+HcmV?d00001
+

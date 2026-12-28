@@ -1,0 +1,141 @@
+name: Build DiPlay Boyue L geely.2
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'port/DiPlay-0.2.23-geely.2-boyueL.patch'
+      - 'trigger.txt'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CI_KEYSTORE_PASSWORD: diplay-ci-store-2026
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout build workspace
+        uses: actions/checkout@v4
+
+      - name: Check out upstream v0.2.23
+        run: |
+          git clone --depth 1 --branch v0.2.23 https://github.com/shihabal3amri/DiPlay.git upstream
+          git -C upstream apply --binary "$GITHUB_WORKSPACE/port/DiPlay-0.2.23-geely.2-boyueL.patch"
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Install Android SDK packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER=$(command -v sdkmanager); fi
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-37.0" "build-tools;36.0.0"
+
+      - name: Extract public runtime identity from upstream release
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/upstream.apk" \
+            https://github.com/shihabal3amri/DiPlay/releases/download/v0.2.23/DiPlay-0.2.23.apk
+          mkdir -p "$GITHUB_WORKSPACE/runtime-assets/offline-mfi"
+          unzip -p "$RUNNER_TEMP/upstream.apk" assets/offline-mfi/identity.pk8 \
+            > "$GITHUB_WORKSPACE/runtime-assets/offline-mfi/identity.pk8"
+          unzip -p "$RUNNER_TEMP/upstream.apk" assets/offline-mfi/certificate.p7b \
+            > "$GITHUB_WORKSPACE/runtime-assets/offline-mfi/certificate.p7b"
+          test -s "$GITHUB_WORKSPACE/runtime-assets/offline-mfi/identity.pk8"
+          test -s "$GITHUB_WORKSPACE/runtime-assets/offline-mfi/certificate.p7b"
+
+      - name: Create temporary CI signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/ci-release.jks" \
+            -storepass "$CI_KEYSTORE_PASSWORD" \
+            -keypass "$CI_KEYSTORE_PASSWORD" \
+            -alias ci \
+            -keyalg RSA -keysize 3072 -validity 10000 \
+            -dname "CN=DiPlay CI"
+
+      - name: Run common and shared unit tests
+        run: |
+          cd upstream
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :common:testDebugUnitTest :shared:testDebugUnitTest
+
+      - name: Build signed release APK
+        env:
+          DIPLAY_AUTH_ASSETS_DIR: ${{ github.workspace }}/runtime-assets
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/ci-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ env.CI_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ci
+          ANDROID_KEY_PASSWORD: ${{ env.CI_KEYSTORE_PASSWORD }}
+        run: |
+          cd upstream
+          ./gradlew --no-daemon --stacktrace :mobile:assembleRelease \
+            -x lintVitalRelease -x lintVitalAnalyzeRelease -x lintVitalReportRelease \
+            -x stripReleaseDebugSymbols -x extractReleaseNativeSymbolTables \
+            -x mergeReleaseNativeDebugMetadata
+
+      - name: Restore native libraries and re-sign CI APK
+        run: |
+          set -euo pipefail
+          APK=$(find upstream/mobile/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          test -n "$APK"
+          rm -rf "$RUNNER_TEMP/native-overlay"
+          mkdir -p "$RUNNER_TEMP/native-overlay/lib/arm64-v8a"
+          unzip -j -o "$RUNNER_TEMP/upstream.apk" 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/native-overlay/lib/arm64-v8a" >/dev/null
+          python3 ci/inject-native-libs.py "$APK" "$RUNNER_TEMP/native-overlay"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" "$APK.aligned"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$RUNNER_TEMP/ci-release.jks" \
+            --ks-key-alias ci \
+            --ks-pass "pass:$CI_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$CI_KEYSTORE_PASSWORD" \
+            --out "$APK.new" "$APK.aligned"
+          mv "$APK.new" "$APK"
+          "$BUILD_TOOLS/apksigner" verify "$APK"
+          "$BUILD_TOOLS/zipalign" -c -p 4 "$APK"
+
+      - name: Collect APK
+        run: |
+          set -euo pipefail
+          APK=$(find upstream/mobile/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
+          if [ -z "$APK" ]; then
+            echo "No release APK produced"
+            exit 1
+          fi
+          mkdir -p ci-out
+          cp "$APK" ci-out/DiPlay-0.2.23-geely.2-boyueL-arm64-ci-signed.apk
+          ls -lh ci-out
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: diplay-boyue-l-geely2-ci
+          path: ci-out/*.apk
+          if-no-files-found: error
+
+      - name: Commit APK to repository
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ci-out
+          if git diff --cached --quiet; then
+            echo "No new APK to commit"
+          else
+            git commit -m "CI: build DiPlay Boyue L geely.2 port APK"
+            git push
+          fi
